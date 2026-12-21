@@ -14,11 +14,14 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "probe = auth + limits only (0 submissions); submit_v1_and_v2 = push & code-submit V1 and V2"
+        description: "Choose explicit manual action (strictly workflow_dispatch on arena/926955cb-kaggle-breast)"
         type: choice
         options:
           - probe
-          - submit_v1_and_v2
+          - push_both_no_submit
+          - submit_v1
+          - submit_v2
+          - submit_both
         default: probe
 
 permissions:
@@ -66,7 +69,7 @@ jobs:
             --summary-json "$RUNNER_TEMP/kaggle_submit_summary.json"
 
       - name: Rust toolchain (stable minimal, NO target-cpu=native)
-        if: github.event.inputs.mode == 'submit_v1_and_v2'
+        if: github.event.inputs.mode != 'probe'
         run: |
           set -euo pipefail
           rustup toolchain install stable --profile minimal
@@ -74,7 +77,7 @@ jobs:
           rustc --version
 
       - name: Build portable libnovartis_rs.so on ubuntu-22.04 (glibc <= 2.35, NO target-cpu=native)
-        if: github.event.inputs.mode == 'submit_v1_and_v2'
+        if: github.event.inputs.mode != 'probe'
         run: |
           set -euo pipefail
           if [ -f rust/novartis_rs/Cargo.lock ]; then
@@ -85,7 +88,7 @@ jobs:
           test -f rust/novartis_rs/target/release/libnovartis_rs.so
 
       - name: Pre-flight synthetic tests + offline verifier on /tmp notebook (ZERO Kaggle secret in env)
-        if: github.event.inputs.mode == 'submit_v1_and_v2'
+        if: github.event.inputs.mode != 'probe'
         env:
           NBC_TEST_SO: ${{ github.workspace }}/rust/novartis_rs/target/release/libnovartis_rs.so
           TMPDIR: /tmp
@@ -104,19 +107,26 @@ jobs:
             --summary-json "$RUNNER_TEMP/build_only_check.json"
           rm -f "$RUNNER_TEMP/preflight.ipynb" "$RUNNER_TEMP/build_only_check.json"
 
-      - name: Submit V1 (BLEND_VARIANT=1) and V2 (BLEND_VARIANT=2) via code submissions & poll public_score
-        if: github.event.inputs.mode == 'submit_v1_and_v2'
+      - name: Run selected branch-gated Kaggle mode (kernels never push with internet ON; code submissions only via API)
+        if: github.event.inputs.mode != 'probe'
         shell: bash
         env:
           KAGGLEBREAST: ${{ secrets.KAGGLEBREAST }}
           NBC_SO_PATH: ${{ github.workspace }}/rust/novartis_rs/target/release/libnovartis_rs.so
+          SELECTED_MODE: ${{ github.event.inputs.mode }}
         run: |
-          rc=0
+          case "$SELECTED_MODE" in
+            push_both_no_submit) VARIANTS="none" ;;
+            submit_v1) VARIANTS="V1" ;;
+            submit_v2) VARIANTS="V2" ;;
+            submit_both) VARIANTS="V1,V2" ;;
+            *) echo "Unknown mode: $SELECTED_MODE" >&2; exit 9 ;;
+          esac
+          echo "Selected VARIANTS=$VARIANTS (none = push both kernels, ZERO submissions)"
           timeout 338m python scripts/kaggle_gh_pipeline.py \
             --so "$NBC_SO_PATH" \
-            --summary-json "$RUNNER_TEMP/kaggle_submit_summary.json" || rc=$?
-          echo "$rc" > "$RUNNER_TEMP/pipeline_rc"
-          exit 0
+            --variants "$VARIANTS" \
+            --summary-json "$RUNNER_TEMP/kaggle_submit_summary.json"
 
       - name: Publish aggregate-only Kaggle summary via Check Run (GITHUB_TOKEN only here, no Kaggle secret)
         if: always()

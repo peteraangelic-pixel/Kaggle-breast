@@ -445,12 +445,13 @@ def run_probe(summary_path: Path) -> int:
         shutil.rmtree(tmp_root, ignore_errors=True)
 
 
-def run_live(so_path: Path, summary_path: Path, submit_order: list[str]) -> int:
+def run_live(so_path: Path, summary_path: Path, submit_order: list[str], submit_variants: set[str]) -> int:
     summary = {
         "summary_type": "kaggle_gh_actions_submission_aggregate_only",
         "branch_ref": ALLOWED_BRANCH_REF,
         "started_unix": int(time.time()),
-        "mode": "LIVE_GITHUB_ACTIONS_CODE_SUBMISSIONS_ONLY",
+        "mode": "LIVE_GITHUB_ACTIONS_PRIVATE_KERNELS_AND_OPTIONAL_CODE_SUBMISSIONS",
+        "intended_variants_for_submission": sorted(submit_variants),
         "competition_slug": COMP_SLUG,
         "limits_before": None,
         "limits_after": None,
@@ -484,10 +485,11 @@ def run_live(so_path: Path, summary_path: Path, submit_order: list[str]) -> int:
             print(f"[limits] Limits read failed ({summary['limits_before_error']['reason_class']}); defaulting local cap to <=2.", flush=True)
         write_summary_atomic(summary_path, summary)
 
+        n_wanted = len(submit_variants)
         if summary["limits_before"] is not None:
-            local_submit_budget = max(0, min(2, int(summary["limits_before"]["num_allowed_now"])))
+            local_submit_budget = max(0, min(n_wanted, int(summary["limits_before"]["num_allowed_now"])))
         else:
-            local_submit_budget = 2
+            local_submit_budget = min(n_wanted, 2)
         summary["local_submit_budget_for_run"] = local_submit_budget
 
         # 2. Build & verify BOTH notebooks (offline AST, SHA-256 of .so, metadata flags, fail-loud RUN guards)
@@ -553,17 +555,24 @@ def run_live(so_path: Path, summary_path: Path, submit_order: list[str]) -> int:
                     kernels_pending.pop(vk, None)
                     print(f"[kernel-poll] {vk}: kernel COMPLETE (passed fail-loud RUN & VERIFY assertions on Kaggle!).", flush=True)
 
-                    if submitted_count >= 2 or local_submit_budget < 1:
+                    if vk not in submit_variants:
                         vrec["submitted"] = False
-                        vrec["skipped_reason"] = "local_daily_limit_budget_guard"
-                        print(f"[submit] {vk}: skipped by daily limit budget guard.", flush=True)
+                        vrec["skipped_reason"] = "not_in_selected_submission_variants_for_this_mode"
+                        print(f"[submit] {vk}: NOT submitted (mode pushes kernels only for {vk}).", flush=True)
+                        write_summary_atomic(summary_path, summary)
+                        continue
+                    if submitted_count >= 2 or submitted_count >= n_wanted or local_submit_budget < 1:
+                        vrec["submitted"] = False
+                        vrec["skipped_reason"] = "local_daily_limit_budget_guard_insufficient_num_allowed_now"
+                        print(f"[submit] {vk}: NOT submitted — local daily limit budget guard (num_allowed_now insufficient).", flush=True)
                         write_summary_atomic(summary_path, summary)
                         continue
 
                     # Submit EXCLUSIVELY as code submission via competition_submit_code:
                     msg = (
-                        f"Step23 {vk} trialW" if vk == "V1" else "Step23 V2 trial bio.65 moh.35"
-                    )[:80]
+                        "Arena Step2/3 V1 (trial bio.45 core3.35 moh.20; reg fork.40 bio.35 core3.25)" if vk == "V1"
+                        else "Arena Step2/3 V2 (trial bio.65 moh.35; reg fork.50 bio.50)"
+                    )[:90]
                     try:
                         sub_resp = api.competition_submit_code(
                             file_name="submission.csv",
@@ -700,6 +709,8 @@ def main(argv=None) -> int:
     ap.add_argument("--build-only", action="store_true", help="Local /tmp build + verify_offline ONLY (zero network, zero secrets)")
     ap.add_argument("--probe-only", action="store_true", help="CI branch READ-ONLY auth + limits probe (0 kernels pushed, 0 submissions)")
     ap.add_argument("--owner", default="dryrun-owner", help="Dummy owner used in kernel-metadata during --build-only")
+    ap.add_argument("--variants", default="V1,V2", choices=["none", "V1", "V2", "V1,V2"],
+                    help="Live mode variants to SUBMIT (order = push order). 'none' = push both kernels, submit ZERO.")
     args = ap.parse_args(argv)
 
     os.umask(0o077)
@@ -740,7 +751,15 @@ def main(argv=None) -> int:
     if not args.so:
         print("--so is required for live submission mode", flush=True)
         return 4
-    return run_live(Path(args.so), Path(args.summary_json), ["V1", "V2"])
+    if args.variants == "none":
+        order, sub_vars = ["V1", "V2"], set()
+    elif args.variants == "V1":
+        order, sub_vars = ["V1"], {"V1"}
+    elif args.variants == "V2":
+        order, sub_vars = ["V2"], {"V2"}
+    else:
+        order, sub_vars = ["V1", "V2"], {"V1", "V2"}
+    return run_live(Path(args.so), Path(args.summary_json), order, sub_vars)
 
 
 if __name__ == "__main__":
