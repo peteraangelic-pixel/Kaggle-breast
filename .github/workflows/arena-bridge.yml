@@ -1,0 +1,26 @@
+name: Arena Rust-Bridge (branch scoped)
+on:
+  push:
+    branches: ['arena/926955cb-kaggle-breast']
+    paths:
+      - 'rust/**'
+      - 'scripts/bridge/**'
+      - 'benchmarks/**'
+      - '.github/workflows/arena-bridge.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: arena-bridge-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  kaggle-probe:
+    if: github.ref == 'refs/heads/arena/926955cb-kaggle-breast'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probe Kaggle submissions and kernels (read-only)
+        env:
+          KAGGLEBREAST_SECRET: ${{ secrets.KAGGLEBREAST }}
+        run: python3 scripts/bridge/kaggle_probe.py

@@ -1,0 +1,46 @@
+# Connector downloads (Google Drive files are saved here by Arena connector) & local runner dirs
+/google_drive/
+/local_submission_out/
+/local_output/
+kaggle_working_local/
+
+# Competition data and derived patient-level artifacts — NEVER commit these.
+# Note: the GitHub repository is public and rules restrict redistribution of Competition Data.
+/data/
+/raw_data/
+/local_data/
+/train/
+/test/
+/train.csv
+/test.csv
+/sample_submission.csv
+/submission.csv
+/submission*.csv
+/artifacts/
+/outputs/
+*.zip
+*.npz
+*.npy
+oof_*.csv
+
+# Kaggle credentials
+/kaggle.json
+.kaggle/
+.kaggleignore
+
+# Tooling / local environments
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+.ipynb_checkpoints/
+catboost_info/
+*.egg-info/
+target/
+*.so
+*.o
+*.d
+/benchmark_runs/
