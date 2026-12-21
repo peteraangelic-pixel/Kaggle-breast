@@ -9,6 +9,7 @@ on:
       - 'tests/**'
       - 'scripts/build_notebook.py'
       - 'scripts/ci_nb_smoke.py'
+      - 'scripts/ci_post_summary.py'
       - 'notebooks/**'
       - '.github/workflows/rust-ci.yml'
   pull_request:
@@ -17,6 +18,7 @@ on:
 
 permissions:
   contents: read
+  checks: write
 
 concurrency:
   group: rust-ci-${{ github.ref }}
@@ -47,17 +49,37 @@ jobs:
           cargo --version
           echo "Logical CPUs on runner: $(nproc)"
 
-      - name: cargo test and cargo build --release (novartis_rs)
+      - name: cargo test (capture log via tee)
         working-directory: rust/novartis_rs
         run: |
-          set -euo pipefail
+          set -eo pipefail
           if [ -f Cargo.lock ]; then
-            cargo test --release --locked
-            cargo build --release --locked
+            cargo test --release --locked 2>&1 | tee "$RUNNER_TEMP/cargo_test.log"
           else
-            cargo test --release
-            cargo build --release
+            cargo test --release 2>&1 | tee "$RUNNER_TEMP/cargo_test.log"
           fi
+
+      - name: Post cargo test log on failure
+        if: failure()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_post_summary.py --label cargo-test --file "$RUNNER_TEMP/cargo_test.log" --tail 52000
+
+      - name: cargo build --release (capture log)
+        working-directory: rust/novartis_rs
+        run: |
+          set -eo pipefail
+          if [ -f Cargo.lock ]; then
+            cargo build --release --locked 2>&1 | tee "$RUNNER_TEMP/cargo_build.log"
+          else
+            cargo build --release 2>&1 | tee "$RUNNER_TEMP/cargo_build.log"
+          fi
+
+      - name: Post cargo build log on failure
+        if: failure()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_post_summary.py --label cargo-build --file "$RUNNER_TEMP/cargo_build.log" --tail 52000
 
       - name: Verify max GLIBC symbol version <= 2.35 (portable to Kaggle & Ubuntu 22.04)
         run: |
@@ -72,14 +94,21 @@ jobs:
           assert mx <= (2, 35), f"Max GLIBC {mx} exceeds 2.35!"
           PY
 
-      - name: Run native vs pure-NumPy parity tests
+      - name: Run native vs pure-NumPy parity tests (capture log)
         env:
           NBC_RUST_LIB: ${{ github.workspace }}/rust/novartis_rs/target/release/libnovartis_rs.so
           NBC_THREADS: '2'
         run: |
-          python -m pip install --disable-pip-version-check --upgrade pip
-          python -m pip install --disable-pip-version-check numpy pandas scipy scikit-learn
-          python tests/test_native_parity.py
+          set -eo pipefail
+          python -m pip install --disable-pip-version-check --upgrade pip > "$RUNNER_TEMP/parity.log" 2>&1
+          python -m pip install --disable-pip-version-check numpy pandas scipy scikit-learn >> "$RUNNER_TEMP/parity.log" 2>&1
+          python tests/test_native_parity.py 2>&1 | tee -a "$RUNNER_TEMP/parity.log"
+
+      - name: Post parity log on failure
+        if: failure()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_post_summary.py --label parity --file "$RUNNER_TEMP/parity.log" --tail 52000
 
       - name: Ensure no target/ or loose binaries are tracked in git
         run: |
@@ -105,6 +134,14 @@ jobs:
           path: ${{ runner.temp }}/rust_pkg/
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish sha256-verified lzma+base64 of .so and Cargo.lock via Checks API (code only)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/ci_post_summary.py --label rust-so --file rust/novartis_rs/target/release/libnovartis_rs.so \
+            --b64-lzma --chunk-size 48000
+          python3 scripts/ci_post_summary.py --label rust-cargolock --file rust/novartis_rs/Cargo.lock
 
   notebook-smoke:
     needs: build-rust
@@ -140,4 +177,12 @@ jobs:
 
       - name: Run nbclient smoke (native+spawn and NBC_DISABLE_NATIVE=1, synthetic data)
         run: |
-          python scripts/ci_nb_smoke.py --notebook "$RUNNER_TEMP/novartis_submission_embedded.ipynb"
+          set -eo pipefail
+          python scripts/ci_nb_smoke.py --notebook "$RUNNER_TEMP/novartis_submission_embedded.ipynb" \
+            2>&1 | tee "$RUNNER_TEMP/nb_smoke.log"
+
+      - name: Post smoke log on failure
+        if: failure()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_post_summary.py --label nb-smoke --file "$RUNNER_TEMP/nb_smoke.log" --tail 52000
