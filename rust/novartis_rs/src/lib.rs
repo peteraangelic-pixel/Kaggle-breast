@@ -487,6 +487,8 @@ pub unsafe extern "C" fn nb_prep_fit(args: *const PrepFitArgs) -> i32 {
             (mu, if s > 1e-9 { s } else { 1.0 })
         }
 
+        let clip_q = a.clip_q;
+        let rank_gauss = a.rank_gauss;
         let cols: Vec<ColOut> = run_par(|| {
             (0..out_p)
                 .into_par_iter()
@@ -496,7 +498,7 @@ pub unsafe extern "C" fn nb_prep_fit(args: *const PrepFitArgs) -> i32 {
                             .map(|i| {
                                 let v = xs[i * p + j];
                                 let mut z = if v.is_nan() { m_s[j] } else { v };
-                                if a.clip_q != 0 {
+                                if clip_q != 0 {
                                     if z < l_s[j] {
                                         z = l_s[j];
                                     }
@@ -522,7 +524,7 @@ pub unsafe extern "C" fn nb_prep_fit(args: *const PrepFitArgs) -> i32 {
                             })
                             .collect()
                     };
-                    if a.rank_gauss != 0 {
+                    if rank_gauss != 0 {
                         let mut sorted = base.clone();
                         sorted.sort_unstable_by(|x, y| x.partial_cmp(y).unwrap_or(Ordering::Equal));
                         let mut ucnt = 0usize;
@@ -624,7 +626,7 @@ unsafe fn transform_row_into(
     hi: &[f64],
     fl: &[u32],
     rg_cols: &[u32],
-    rg_vals_ptr: *const f64,
+    rg_vals: &[f64],
     z_tab: &[f64],
     mu: &[f64],
     sd: &[f64],
@@ -652,7 +654,7 @@ unsafe fn transform_row_into(
     for r in 0..n_rg {
         let j = rg_cols[r] as usize;
         if j < out_p {
-            let vals = std::slice::from_raw_parts(rg_vals_ptr.add(r * n_tr), n_tr);
+            let vals = &rg_vals[r * n_tr..(r + 1) * n_tr];
             let xv = orow[j];
             let lidx = vals.partition_point(|&v| v < xv);
             let uidx = vals.partition_point(|&v| v <= xv);
@@ -710,22 +712,30 @@ pub unsafe extern "C" fn nb_prep_transform(args: *const PrepTrArgs) -> i32 {
         let out_p = a.out_p;
         let n_tr = a.n_tr;
         let n_rg = a.n_rg;
+        let clip_q = a.clip_q;
+        let use_zclip = a.use_zclip;
+        let zclip = a.zclip;
+        let rg_vals: &[f64] = if n_rg > 0 && !a.rg_vals.is_null() {
+            std::slice::from_raw_parts(a.rg_vals, n_rg * n_tr)
+        } else {
+            &[]
+        };
 
         run_par(|| {
             if active_threads() > 1 {
                 oz.par_chunks_mut(out_p).enumerate().for_each(|(i, orow)| {
                     transform_row_into(
                         &xs[i * p..(i + 1) * p], orow, p, out_p, n_tr,
-                        a.clip_q, a.use_zclip, a.zclip, n_rg, med, lo, hi, fl, rg_cols,
-                        a.rg_vals, z_tab, mu, sd,
+                        clip_q, use_zclip, zclip, n_rg, med, lo, hi, fl, rg_cols,
+                        rg_vals, z_tab, mu, sd,
                     );
                 });
             } else {
                 for (i, orow) in oz.chunks_mut(out_p).enumerate() {
                     transform_row_into(
                         &xs[i * p..(i + 1) * p], orow, p, out_p, n_tr,
-                        a.clip_q, a.use_zclip, a.zclip, n_rg, med, lo, hi, fl, rg_cols,
-                        a.rg_vals, z_tab, mu, sd,
+                        clip_q, use_zclip, zclip, n_rg, med, lo, hi, fl, rg_cols,
+                        rg_vals, z_tab, mu, sd,
                     );
                 }
             }
@@ -780,6 +790,7 @@ pub unsafe extern "C" fn nb_cox_loss_grad(args: *const CoxArgs) -> f64 {
         let grad = std::slice::from_raw_parts_mut(a.grad, p);
         let l2 = a.l2;
         let l1 = a.l1;
+        let eps = a.eps;
         let nf = n as f64;
 
         let mut eta = vec![0.0f64; n];
@@ -829,7 +840,7 @@ pub unsafe extern "C" fn nb_cox_loss_grad(args: *const CoxArgs) -> f64 {
         if l1 > 0.0 {
             let mut s1 = 0.0;
             for j in 0..p {
-                let sb = (beta[j] * beta[j] + a.eps).sqrt();
+                let sb = (beta[j] * beta[j] + eps).sqrt();
                 s1 += sb;
             }
             loss += l1 * s1;
@@ -839,7 +850,7 @@ pub unsafe extern "C" fn nb_cox_loss_grad(args: *const CoxArgs) -> f64 {
                 grad.par_iter_mut().enumerate().for_each(|(j, g)| {
                     let mut gj = dot(&zt[j * n..(j + 1) * n], &resid) + l2 * beta[j];
                     if l1 > 0.0 {
-                        gj += l1 * beta[j] / (beta[j] * beta[j] + a.eps).sqrt();
+                        gj += l1 * beta[j] / (beta[j] * beta[j] + eps).sqrt();
                     }
                     *g = gj;
                 });
@@ -847,7 +858,7 @@ pub unsafe extern "C" fn nb_cox_loss_grad(args: *const CoxArgs) -> f64 {
                 for j in 0..p {
                     let mut gj = dot(&zt[j * n..(j + 1) * n], &resid) + l2 * beta[j];
                     if l1 > 0.0 {
-                        gj += l1 * beta[j] / (beta[j] * beta[j] + a.eps).sqrt();
+                        gj += l1 * beta[j] / (beta[j] * beta[j] + eps).sqrt();
                     }
                     grad[j] = gj;
                 }
