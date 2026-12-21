@@ -19,6 +19,8 @@ from scipy.stats import norm, rankdata
 from sklearn.ensemble import ExtraTreesRegressor
 from sklearn.preprocessing import SplineTransformer
 
+from . import native
+
 
 def _nt() -> int:
     import os
@@ -52,10 +54,33 @@ class ScalePrep:
         self.flags = flags
         self.clip_q = clip_q
         self.zclip = zclip
+        self._np_pack = None
 
     def fit(self, X: pd.DataFrame) -> "ScalePrep":
         X = X.astype(float)
         self.cols = list(X.columns)
+        self._np_pack = None
+        if native.available():
+            try:
+                x_mat = np.ascontiguousarray(X.to_numpy(dtype=np.float64))
+                pack = native.prep_fit(x_mat, self.rank_gauss, self.flags, self.clip_q)
+                if pack is not None:
+                    self._np_pack = pack
+                    self.med = pd.Series(pack["med"], index=self.cols, dtype=float)
+                    self.lo = pd.Series(pack["lo"], index=self.cols, dtype=float)
+                    self.hi = pd.Series(pack["hi"], index=self.cols, dtype=float)
+                    self.fl = [self.cols[int(j)] for j in pack["fl"]]
+                    self.rg = {}
+                    rv = pack["rg_vals"]
+                    n_tr = int(pack["n_tr"])
+                    for r in range(int(pack["n_rg"])):
+                        j = int(pack["rg_cols"][r])
+                        self.rg[j] = np.array(rv[r * n_tr:(r + 1) * n_tr], dtype=np.float64, copy=True)
+                    self.mu = np.array(pack["mu"], dtype=np.float64, copy=True)
+                    self.sd = np.array(pack["sd"], dtype=np.float64, copy=True)
+                    return self
+            except Exception:
+                self._np_pack = None
         self.med = X.median().fillna(0.0)
         self.lo = X.quantile(0.01).fillna(0.0)
         self.hi = X.quantile(0.99).fillna(0.0)
@@ -94,6 +119,14 @@ class ScalePrep:
         return A
 
     def transform(self, X: pd.DataFrame) -> np.ndarray:
+        if self._np_pack is not None and native.available():
+            try:
+                x_mat = np.ascontiguousarray(X[self.cols].astype(float).to_numpy(dtype=np.float64))
+                out = native.prep_transform(self._np_pack, x_mat, self.zclip)
+                if out is not None:
+                    return out
+            except Exception:
+                pass
         A = self._apply_rg(self._base_arr(X)) if self.rg else self._base_arr(X)
         Z = (A - self.mu) / self.sd
         if self.zclip is not None:
@@ -105,6 +138,10 @@ class ScalePrep:
 # Loss helpers (vectorised O(n) Cox gradient via prefix risk sets & reverse cumsum)
 # =============================================================================
 def _pairs(t: np.ndarray, e: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    if native.available():
+        res = native.build_pairs(t, e)
+        if res is not None:
+            return res
     ok = (t[:, None] < t[None, :]) | ((t[:, None] == t[None, :]) & (e[None, :] == 0))
     i, j = np.where(ok & (e[:, None] == 1))
     return i, j
@@ -147,9 +184,20 @@ class CoxBreslowRG:
         Zo, eo, to = Z[o], e[o], t[o]
         n = len(to)
         end = np.searchsorted(-to, -to, side="right") - 1
-        res = minimize(_cox_nll_grad, np.zeros(Zo.shape[1]),
-                       args=(Zo, eo, end, n, self.l2, self.l1),
-                       jac=True, method="L-BFGS-B", options={"maxiter": self.maxiter})
+        obj = None
+        if native.available():
+            zo_c = np.ascontiguousarray(Zo, dtype=np.float64)
+            obj = native.cox_loss_grad_fn(
+                zo_c, np.ascontiguousarray(zo_c.T), np.ascontiguousarray(eo, dtype=np.float64),
+                end.astype(np.uint32), float(self.l2), float(self.l1), 1e-4,
+            )
+        if obj is not None:
+            res = minimize(obj, np.zeros(Zo.shape[1]), jac=True, method="L-BFGS-B",
+                           options={"maxiter": self.maxiter})
+        else:
+            res = minimize(_cox_nll_grad, np.zeros(Zo.shape[1]),
+                           args=(Zo, eo, end, n, self.l2, self.l1),
+                           jac=True, method="L-BFGS-B", options={"maxiter": self.maxiter})
         self.beta = res.x
         return self
 
@@ -185,16 +233,23 @@ class PolyPairRG:
             w = np.ones(len(i), dtype=float)
         w = w / max(w.sum(), 1e-12)
         l2 = self.l2
-        K = self.K_tr
-        i_idx, j_idx = i, j
+        K = np.ascontiguousarray(self.K_tr)
 
-        def obj(a):
-            s = np.clip(K @ a, -30.0, 30.0)
-            d = s[j_idx] - s[i_idx]
-            val = float(np.sum(w * np.logaddexp(0.0, d)) + 0.5 * l2 * float(a @ s))
-            g = w * expit(d)
-            ds = np.bincount(j_idx, g, minlength=n) - np.bincount(i_idx, g, minlength=n)
-            return val, K @ ds + l2 * s
+        obj = None
+        if native.available() and len(i) >= 10:
+            obj = native.kernel_pair_fn(K, np.asarray(i, dtype=np.uint32), np.asarray(j, dtype=np.uint32),
+                                        w=w, do_clip=True, l2=l2)
+        if obj is None and len(i) >= 10:
+            i_idx, j_idx = i, j
+            w_np = np.asarray(w, dtype=np.float64)
+
+            def obj(a):
+                s = np.clip(K @ a, -30.0, 30.0)
+                d = s[j_idx] - s[i_idx]
+                val = float(np.sum(w_np * np.logaddexp(0.0, d)) + 0.5 * l2 * float(a @ s))
+                g = w_np * expit(d)
+                ds = np.bincount(j_idx, g, minlength=n) - np.bincount(i_idx, g, minlength=n)
+                return val, K @ ds + l2 * s
 
         if len(i) < 10:
             self.a = np.zeros(n, dtype=float)
@@ -230,13 +285,17 @@ class KernelPairM:
         self.K_tr = K
         l2 = self.l2
         m = max(len(i), 1)
-
-        def obj(a):
-            s = K @ a
-            d = s[j] - s[i]
-            g = expit(d) / m
-            ds = np.bincount(j, g, minlength=n) - np.bincount(i, g, minlength=n)
-            return float(np.logaddexp(0.0, d).mean() + 0.5 * l2 * float(a @ s)), K @ ds + l2 * s
+        obj = None
+        if native.available():
+            obj = native.kernel_pair_fn(np.ascontiguousarray(K), np.asarray(i, dtype=np.uint32),
+                                        np.asarray(j, dtype=np.uint32), wts=None, do_clip=False, l2=l2)
+        if obj is None:
+            def obj(a):
+                s = K @ a
+                d = s[j] - s[i]
+                g = expit(d) / m
+                ds = np.bincount(j, g, minlength=n) - np.bincount(i, g, minlength=n)
+                return float(np.logaddexp(0.0, d).mean() + 0.5 * l2 * float(a @ s)), K @ ds + l2 * s
 
         self.a = minimize(obj, np.zeros(n), jac=True, method="L-BFGS-B",
                           options={"maxiter": self.maxiter}).x
@@ -261,13 +320,18 @@ class LinearPairM:
         n = len(t)
         m = max(len(i), 1)
         l2 = self.l2
-
-        def obj(w):
-            s = np.clip(Z @ w, -30.0, 30.0)
-            d = s[j] - s[i]
-            g = expit(d) / m
-            ng = np.bincount(j, g, minlength=n) - np.bincount(i, g, minlength=n)
-            return float(np.logaddexp(0.0, d).mean() + 0.5 * l2 * (w @ w)), Z.T @ ng + l2 * w
+        obj = None
+        if native.available():
+            zc = np.ascontiguousarray(Z, dtype=np.float64)
+            obj = native.linear_pair_fn(zc, np.ascontiguousarray(zc.T), np.asarray(i, dtype=np.uint32),
+                                        np.asarray(j, dtype=np.uint32), l2)
+        if obj is None:
+            def obj(w):
+                s = np.clip(Z @ w, -30.0, 30.0)
+                d = s[j] - s[i]
+                g = expit(d) / m
+                ng = np.bincount(j, g, minlength=n) - np.bincount(i, g, minlength=n)
+                return float(np.logaddexp(0.0, d).mean() + 0.5 * l2 * (w @ w)), Z.T @ ng + l2 * w
 
         self.w = minimize(obj, np.zeros(Z.shape[1]), jac=True, method="L-BFGS-B",
                           options={"maxiter": 300}).x
@@ -315,13 +379,18 @@ class SplinePairM:
         n = len(t)
         m = max(len(i), 1)
         l2 = self.l2
-
-        def obj(w):
-            s = np.clip(Z @ w, -30.0, 30.0)
-            d = s[j] - s[i]
-            g = expit(d) / m
-            ng = np.bincount(j, g, minlength=n) - np.bincount(i, g, minlength=n)
-            return float(np.logaddexp(0.0, d).mean() + 0.5 * l2 * float(w @ w)), Z.T @ ng + l2 * w
+        obj = None
+        if native.available():
+            zc = np.ascontiguousarray(Z, dtype=np.float64)
+            obj = native.linear_pair_fn(zc, np.ascontiguousarray(zc.T), np.asarray(i, dtype=np.uint32),
+                                        np.asarray(j, dtype=np.uint32), l2)
+        if obj is None:
+            def obj(w):
+                s = np.clip(Z @ w, -30.0, 30.0)
+                d = s[j] - s[i]
+                g = expit(d) / m
+                ng = np.bincount(j, g, minlength=n) - np.bincount(i, g, minlength=n)
+                return float(np.logaddexp(0.0, d).mean() + 0.5 * l2 * float(w @ w)), Z.T @ ng + l2 * w
 
         self.w = minimize(obj, np.zeros(Z.shape[1]), jac=True, method="L-BFGS-B",
                           options={"maxiter": 400}).x
@@ -349,6 +418,14 @@ class PairElasticNetM:
         y = np.zeros(p)
         tk = 1.0
         step = 1.0 / (l2 + 0.5 * float((Z * Z).sum(axis=1).mean()) + 1e-6)
+        if native.available():
+            zc = np.ascontiguousarray(Z, dtype=np.float64)
+            w_fast = native.pairenet_fit(zc, np.ascontiguousarray(zc.T),
+                                         np.asarray(i, dtype=np.uint32), np.asarray(j, dtype=np.uint32),
+                                         l1, l2, self.max_iter, step)
+            if w_fast is not None:
+                self.w = w_fast
+                return self
         thr = step * l1
         for _ in range(self.max_iter):
             s = np.clip(Z @ y, -30.0, 30.0)

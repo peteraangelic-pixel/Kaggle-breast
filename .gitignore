@@ -44,3 +44,9 @@ target/
 *.o
 *.d
 /benchmark_runs/
+
+# Union with experiments/codex_day99/.gitignore patterns (nested data/env dirs)
+*.parquet
+*.pkl
+*.joblib
+.env

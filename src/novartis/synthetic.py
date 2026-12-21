@@ -208,13 +208,13 @@ def generate_competition(
     b_dict["THERAPY5"] = ther5  # non-zero only in STUDYTYPE==1 (0 for all train!)
 
     fam_specs = [
-        ("SAESOC", range(1, 18), b_df["SAECOUNT"].to_numpy()),
-        ("SAEHLG", [i for i in range(1, 43) if i not in (13, 22)], b_df["SAECOUNT"].to_numpy()),
-        ("CTCSOC", range(1, 18), b_df["CTCCOUNT"].to_numpy()),
-        ("CTCHLG", range(1, 26), b_df["CTCCOUNT"].to_numpy()),
-        ("MHSOC", range(1, 25), b_df["MHCOUNT"].to_numpy()),
-        ("MHHLG", range(1, 73), b_df["MHCOUNT"].to_numpy()),
-        ("CMATC", [i for i in range(1, 71) if i != 65], b_df["CMCOUNT"].to_numpy()),
+        ("SAESOC", range(1, 18), np.asarray(b_dict["SAECOUNT"], dtype=float)),
+        ("SAEHLG", [i for i in range(1, 43) if i not in (13, 22)], np.asarray(b_dict["SAECOUNT"], dtype=float)),
+        ("CTCSOC", range(1, 18), np.asarray(b_dict["CTCCOUNT"], dtype=float)),
+        ("CTCHLG", range(1, 26), np.asarray(b_dict["CTCCOUNT"], dtype=float)),
+        ("MHSOC", range(1, 25), np.asarray(b_dict["MHCOUNT"], dtype=float)),
+        ("MHHLG", range(1, 73), np.asarray(b_dict["MHCOUNT"], dtype=float)),
+        ("CMATC", [i for i in range(1, 71) if i != 65], np.asarray(b_dict["CMCOUNT"], dtype=float)),
     ]
     for fam, rng_codes, counts in fam_specs:
         for code in rng_codes:

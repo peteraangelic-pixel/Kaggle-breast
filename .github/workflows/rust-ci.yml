@@ -1,0 +1,143 @@
+name: rust-ci
+
+on:
+  push:
+    branches: [main, arena/926955cb-kaggle-breast]
+    paths:
+      - 'rust/**'
+      - 'src/**'
+      - 'tests/**'
+      - 'scripts/build_notebook.py'
+      - 'scripts/ci_nb_smoke.py'
+      - 'notebooks/**'
+      - '.github/workflows/rust-ci.yml'
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-rust:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Rust stable (no target-cpu=native -> portable glibc-2.35 binary)
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+          cargo --version
+          echo "Logical CPUs on runner: $(nproc)"
+
+      - name: cargo test and cargo build --release (novartis_rs)
+        working-directory: rust/novartis_rs
+        run: |
+          set -euo pipefail
+          if [ -f Cargo.lock ]; then
+            cargo test --release --locked
+            cargo build --release --locked
+          else
+            cargo test --release
+            cargo build --release
+          fi
+
+      - name: Verify max GLIBC symbol version <= 2.35 (portable to Kaggle & Ubuntu 22.04)
+        run: |
+          python3 - <<'PY'
+          import re, subprocess
+          so = "rust/novartis_rs/target/release/libnovartis_rs.so"
+          out = subprocess.run(["objdump", "-T", so], check=True, capture_output=True, text=True).stdout
+          vers = sorted({tuple(int(x) for x in m) for m in re.findall(r"GLIBC_(\d+)\.(\d+)", out)})
+          mx = max(vers) if vers else (0, 0)
+          print("GLIBC symbol versions used:", [".".join(map(str, v)) for v in vers])
+          print("Max GLIBC version:", ".".join(map(str, mx)))
+          assert mx <= (2, 35), f"Max GLIBC {mx} exceeds 2.35!"
+          PY
+
+      - name: Run native vs pure-NumPy parity tests
+        env:
+          NBC_RUST_LIB: ${{ github.workspace }}/rust/novartis_rs/target/release/libnovartis_rs.so
+          NBC_THREADS: '2'
+        run: |
+          python -m pip install --disable-pip-version-check --upgrade pip
+          python -m pip install --disable-pip-version-check numpy pandas scipy scikit-learn
+          python tests/test_native_parity.py
+
+      - name: Ensure no target/ or loose binaries are tracked in git
+        run: |
+          set -euo pipefail
+          tracked=$(git ls-files -- '*.so' '*.o' '*.d' '*target/*' | cat)
+          if [ -n "$tracked" ]; then
+            echo "ERROR: compiled artifacts tracked in git" >&2
+            exit 1
+          fi
+          echo "Clean git tree (no *.so, *.o, *.d, target files tracked)."
+
+      - name: Stage artifact in runner.temp (outside repository tree)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/rust_pkg"
+          cp rust/novartis_rs/target/release/libnovartis_rs.so "$RUNNER_TEMP/rust_pkg/"
+          cp rust/novartis_rs/Cargo.lock "$RUNNER_TEMP/rust_pkg/"
+
+      - name: Upload libnovartis_rs.so + Cargo.lock artifact (pure code, zero data)
+        uses: actions/upload-artifact@v4
+        with:
+          name: novartis-rs-ubuntu22
+          path: ${{ runner.temp }}/rust_pkg/
+          if-no-files-found: error
+          retention-days: 14
+
+  notebook-smoke:
+    needs: build-rust
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install Python test dependencies
+        run: |
+          python -m pip install --disable-pip-version-check --upgrade pip
+          python -m pip install --disable-pip-version-check numpy pandas scipy scikit-learn xgboost catboost threadpoolctl nbformat nbclient ipykernel
+
+      - name: Download .so artifact into runner.temp
+        uses: actions/download-artifact@v4
+        with:
+          name: novartis-rs-ubuntu22
+          path: ${{ runner.temp }}/rust_pkg
+
+      - name: Build embedded-.so notebook into runner.temp
+        run: |
+          python scripts/build_notebook.py \
+            --so "$RUNNER_TEMP/rust_pkg/libnovartis_rs.so" \
+            --out "$RUNNER_TEMP/novartis_submission_embedded.ipynb"
+
+      - name: Run nbclient smoke (native+spawn and NBC_DISABLE_NATIVE=1, synthetic data)
+        run: |
+          python scripts/ci_nb_smoke.py --notebook "$RUNNER_TEMP/novartis_submission_embedded.ipynb"

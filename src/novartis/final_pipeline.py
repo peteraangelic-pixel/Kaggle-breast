@@ -5,19 +5,104 @@ Higher `prediction` = higher risk of earlier progression after Day 99.
 """
 from __future__ import annotations
 
+import multiprocessing as _mp
+import os as _os
 import time as _time
+from contextlib import nullcontext as _nullcontext
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from sklearn.model_selection import StratifiedKFold
 
+from . import native as native
 from .data import ID, find_data_root, load_split, validate_train_labels
 from .metric import harrell_c
 from .recipes import fe_compact155, fe_mohsen, fe_v1_plain, select_usable_c3, COMPACT_V3_LIST
 from .rankers import (
     CoxBreslowRG, BioProbitRecipe, MohsenV5Recipe, ForkClinicalRecipe, FirstEnsembleRecipe, prank,
 )
+
+
+def _bls_context(limits: int = 1):
+    try:
+        from threadpoolctl import threadpool_limits
+        return threadpool_limits(limits=int(limits))
+    except Exception:
+        return _nullcontext()
+
+
+# Read-only state passed explicitly to `spawn` workers via Pool `initargs`.
+# (Kept in memory only; never forked over live Rayon pools and never written to disk by workers.)
+_MP_SHARED: dict = {}
+
+
+def _recipe_factory_by_key(key: str, quick: bool):
+    if key == "bio":
+        return BioProbitRecipe(quick=quick)
+    if key == "moh":
+        return MohsenV5Recipe(quick=quick)
+    if key == "core3":
+        return FirstEnsembleRecipe(quick=quick)
+    if key == "fork":
+        return ForkClinicalRecipe(quick=quick)
+    raise ValueError(f"Unknown recipe key: {key}")
+
+
+def _run_one_recipe_task(shared: dict, task: tuple, limit_blas: bool):
+    """Fit one full-train or CV fold model and return prediction summaries (in memory)."""
+    kind, key, r, f, tri, vai = task
+    quick = shared["quick"]
+    Vtr_df, Vte_df = shared["views"][key]
+    T, E, test_st = shared["T"], shared["E"], shared["test_st"]
+    t0 = _time.perf_counter()
+    ctx = _bls_context(1) if limit_blas else _nullcontext()
+    try:
+        with ctx:
+            m = _recipe_factory_by_key(key, quick)
+            if kind == "full":
+                m.fit(Vtr_df, T, E)
+                pt = group_probit(m.predict(Vte_df), test_st)
+                dt = _time.perf_counter() - t0
+                return (kind, key, r, f, None, pt, None, None, dt)
+            m.fit(Vtr_df.iloc[tri], T[tri], E[tri])
+            pv = prank(m.predict(Vtr_df.iloc[vai]))
+            pt = group_probit(m.predict(Vte_df), test_st) if len(Vte_df) > 0 else None
+            dt = _time.perf_counter() - t0
+            return (kind, key, r, f, pv, pt, vai, None, dt)
+    except Exception as exc:
+        dt = _time.perf_counter() - t0
+        return (kind, key, r, f, None, None, vai if kind != "full" else None, repr(exc)[:200], dt)
+
+
+def _mp_worker_init(shared: dict):
+    """Initializer for `spawn` Pool workers (received once per worker via `initargs`).
+
+    Sets the process-local shared state and pins every numeric backend (BLAS/OpenMP,
+    XGBoost/CatBoost/ExtraTrees via `NBC_THREADS`, and Rust/Rayon) to 1 thread so that
+    `mp_workers` processes use at most `mp_workers` active compute threads in total.
+    """
+    global _MP_SHARED
+    for env_k in (
+        "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
+        "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
+        "RAYON_NUM_THREADS", "NBC_THREADS",
+    ):
+        _os.environ[env_k] = "1"
+    try:
+        from threadpoolctl import threadpool_limits
+        threadpool_limits(limits=1)
+    except Exception:
+        pass
+    try:
+        native.set_num_threads(1)
+    except Exception:
+        pass
+    _MP_SHARED = shared
+
+
+def _mp_worker_entry(task: tuple):
+    return _run_one_recipe_task(_MP_SHARED, task, True)
 
 
 def make_submission_df(test_ids, raw_scores, sample_sub: pd.DataFrame) -> pd.DataFrame:
@@ -133,6 +218,8 @@ def run_final_pipeline(
     save_summary_csv: bool = False,
     trial_weights: dict[str, float] | None = None,
     reg_weights: dict[str, float] | None = None,
+    mp_workers: int | None = None,
+    rayon_threads: int | None = None,
 ) -> dict:
     """Train recipes (5-fold bagging across seeds + full-train refit) and write submission.csv."""
     t_start = _time.perf_counter()
@@ -201,63 +288,130 @@ def run_final_pipeline(
     reg_weights = reg_weights or {"fork": 0.40, "bio": 0.35, "core3": 0.25}
 
     recipe_specs = [
-        ("bio", B_tr, B_te, lambda: BioProbitRecipe(quick=quick)),
-        ("moh", M_tr, M_te, lambda: MohsenV5Recipe(quick=quick)),
-        ("core3", V_tr, V_te, lambda: FirstEnsembleRecipe(quick=quick)),
-        ("fork", V_tr, V_te, lambda: ForkClinicalRecipe(quick=quick)),
+        ("bio", B_tr, B_te),
+        ("moh", M_tr, M_te),
+        ("core3", V_tr, V_te),
+        ("fork", V_tr, V_te),
     ]
     needed_keys = {k for k, w in list(trial_weights.items()) + list(reg_weights.items()) if w > 0}
     recipe_specs = [s for s in recipe_specs if s[0] in needed_keys]
+
+    # Multiprocessing settings:
+    #   mp_workers == 1: sequential tasks, Rayon inside kernels uses `rayon_threads`
+    #   threads (default from NBC_THREADS) — never fork a process with live Rayon pools.
+    #   mp_workers > 1: `multiprocessing.get_context("spawn")` Pool over independent
+    #   full/fold recipe fits; `shared` is passed explicitly via `initargs`; each worker
+    #   uses 1 thread for BLAS, XGB, CatBoost, ET and Rust kernels. Results are keyed by
+    #   (kind, key, r, f) and assembled in fixed plan order (deterministic regardless of
+    #   task completion order or worker seed/scheduling).
+    cpu_cnt = int(_os.cpu_count() or 1)
+    if mp_workers is None:
+        mp_workers = int(_os.environ.get("NBC_MP_WORKERS", str(min(4, cpu_cnt))))
+    mp_workers = max(1, int(mp_workers))
+    if rayon_threads is None:
+        rayon_threads = int(_os.environ.get("NBC_THREADS", str(min(4, cpu_cnt))))
+    rayon_threads = max(1, int(rayon_threads))
+    if mp_workers == 1 and native.available():
+        native.set_num_threads(rayon_threads)
+    print(f"[parallel] mp_workers={mp_workers}, rayon_threads_per_seq_run={rayon_threads}, "
+          f"rust_ffi={'on' if native.available() else 'off'}", flush=True)
+
+    n_splits_eff = max(2, min(int(n_splits), len(T) // 4))
+    seeds_eff = tuple(seeds)
+    plan = _fold_plan(T, E, n_splits_eff, seeds_eff) if run_cv else []
+    n_rep = len(seeds_eff)
+
+    tasks: list[tuple] = []
+    for key, _, _ in recipe_specs:
+        tasks.append(("full", key, -1, -1, None, None))
+        if run_cv:
+            for (r, f, tri, vai) in plan:
+                tasks.append(("fold", key, int(r), int(f), np.asarray(tri, dtype=np.int64), np.asarray(vai, dtype=np.int64)))
+
+    # Picklable read-only payload (DataFrames, ndarrays, booleans — no lambdas/closures).
+    shared = {
+        "views": {key: (Vtr_df, Vte_df) for key, Vtr_df, Vte_df in recipe_specs},
+        "T": T, "E": E, "test_st": test_st, "quick": bool(quick),
+    }
+
+    raw_results: dict[tuple, tuple] = {}
+    pool_err_msg = None
+    if mp_workers > 1 and tasks:
+        t_pool0 = _time.perf_counter()
+        if "spawn" in _mp.get_all_start_methods():
+            try:
+                ctx = _mp.get_context("spawn")
+                with ctx.Pool(processes=int(mp_workers), initializer=_mp_worker_init,
+                              initargs=(shared,)) as pool:
+                    for res in pool.imap_unordered(_mp_worker_entry, tasks, chunksize=1):
+                        kind, key, r, f = res[0], res[1], res[2], res[3]
+                        raw_results[(kind, key, r, f)] = res
+                print(f"[parallel] multiprocessing pool (spawn, {mp_workers} workers) finished "
+                      f"{len(raw_results)}/{len(tasks)} tasks in {_time.perf_counter() - t_pool0:.1f}s", flush=True)
+            except Exception as exc_p:
+                pool_err_msg = repr(exc_p)[:200]
+                print(f"[parallel] WARNING spawn pool failed ({pool_err_msg}); completing remaining tasks sequentially.", flush=True)
+        else:
+            pool_err_msg = "spawn start method unavailable"
+
+    # Run any remaining tasks sequentially (all tasks if mp_workers==1 or pool failed).
+    missing = [t for t in tasks if (t[0], t[1], t[2], t[3]) not in raw_results]
+    if missing:
+        ts0 = _time.perf_counter()
+        if native.available():
+            native.set_num_threads(rayon_threads)
+        done_cnt = 0
+        for t in missing:
+            res = _run_one_recipe_task(shared, t, False)
+            raw_results[(res[0], res[1], res[2], res[3])] = res
+            done_cnt += 1
+            kind, key, r, f = t[0], t[1], t[2], t[3]
+            if kind == "full" and res[7] is not None:
+                print(f"[{key}] WARNING full-train fit failed: {res[7]}", flush=True)
+            if kind == "fold" and res[7] is not None:
+                print(f"[{key}] WARNING fold fit failed (rep={r}, fold={f}): {res[7]}", flush=True)
+            if kind == "fold" and int(f) == n_splits_eff - 1:
+                print(f"[{key}] seed {seeds_eff[r] if r < len(seeds_eff) else r} fold tasks processed "
+                      f"(sequential phase elapsed {_time.perf_counter() - ts0:.1f}s)", flush=True)
+        if mp_workers > 1 and pool_err_msg is None:
+            print(f"[parallel] ran {done_cnt} tasks sequentially", flush=True)
 
     test_blend_parts: dict[str, np.ndarray] = {}
     oof_recipes: dict[str, np.ndarray] = {}
     summary_rows = []
 
-    for key, Vtr_df, Vte_df, factory in recipe_specs:
+    for key, Vtr_df, Vte_df in recipe_specs:
         t0 = _time.perf_counter()
-        # --- 1) Full-train refit (always done) -> p_full ---
+        # --- 1) Full-train refit result -> p_full ---
         p_full = np.full(len(test_b), np.nan)
         oof_mean_for_key = np.full(len(T), np.nan)
+        res_full = raw_results.get(("full", key, -1, -1))
         err_full = None
-        try:
-            m_full = factory()
-            m_full.fit(Vtr_df, T, E)
-            p_full = group_probit(m_full.predict(Vte_df), test_st)
-        except Exception as exc:
-            err_full = repr(exc)
-            print(f"[{key}] WARNING full-train fit failed: {err_full[:300]}", flush=True)
+        if res_full is not None and res_full[5] is not None and np.isfinite(res_full[5]).all():
+            p_full = res_full[5]
+        else:
+            err_full = (res_full[7] if res_full is not None else "missing full task") or "non-finite"
+            if res_full is not None and res_full[7] is not None and pool_err_msg is not None:
+                print(f"[{key}] full fit also failed sequentially ({res_full[7][:120]})", flush=True)
 
-        # --- 2) Optional cross-validation + fold bagging ---
+        # --- 2) Assemble optional CV results in fixed fold order ---
         oof_by_rep = []
         bag_test_probit_reps = []
-        n_splits_eff = max(2, min(int(n_splits), len(T) // 4))
-        seeds_eff = tuple(seeds)
         if run_cv:
-            plan = _fold_plan(T, E, n_splits_eff, seeds_eff)
-            n_rep = len(seeds_eff)
             oof_mat = np.full((n_rep, len(T)), np.nan)
             bag_mat = np.zeros((n_rep, len(test_b)), dtype=float)
             fold_counts = np.zeros(n_rep, dtype=int)
-
-            # Iterate folds in order (seed grouped in _fold_plan by construction of plan)
             fold_results = []
             for r, f, tri, vai in plan:
-                tfold = _time.perf_counter()
-                try:
-                    m = factory()
-                    m.fit(Vtr_df.iloc[tri], T[tri], E[tri])
-                    oof_mat[r, vai] = prank(m.predict(Vtr_df.iloc[vai]))
-                    if len(test_b) > 0:
-                        bag_mat[r] += group_probit(m.predict(Vte_df), test_st)
+                rr = raw_results.get(("fold", key, int(r), int(f)))
+                if rr is not None and rr[4] is not None:
+                    oof_mat[r, vai] = rr[4]
+                    if rr[5] is not None and len(test_b) > 0:
+                        bag_mat[r] += rr[5]
                     fold_counts[r] += 1
-                    dt_f = _time.perf_counter() - tfold
-                    fold_results.append(dt_f)
-                except Exception as exc_f:
-                    print(f"[{key}] WARNING fold fit failed (rep={r}, fold={f}): {repr(exc_f)[:200]}", flush=True)
-                if f == n_splits_eff - 1:
-                    print(f"[{key}] seed {seeds_eff[r]} fold-bagging finished (rep mean fold time "
-                          f"{np.mean(fold_results):.2f}s, elapsed {_time.perf_counter() - t0:.1f}s)", flush=True)
-
+                    fold_results.append(rr[8])
+                elif rr is not None and rr[7] is not None:
+                    print(f"[{key}] fold (rep={r}, fold={f}) unavailable: {rr[7][:120]}", flush=True)
             for r in range(n_rep):
                 rep_mask = ~np.isnan(oof_mat[r])
                 if rep_mask.sum() > 5:
@@ -294,7 +448,8 @@ def run_final_pipeline(
 
         if oof_by_rep:
             oof_recipes[key] = oof_mean_for_key
-        summary_rows.append({"recipe": key, "seconds": round(_time.perf_counter() - t0, 1),
+        cpu_s = sum(raw_results[rk][8] for rk in sorted(raw_results) if rk[1] == key)
+        summary_rows.append({"recipe": key, "fit_cpu_seconds": round(cpu_s, 2),
                              "cv_reps": len(oof_by_rep)})
 
     # If every recipe somehow failed on test, fall back to the already-saved baseline predictions.

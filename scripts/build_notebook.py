@@ -11,6 +11,10 @@ The produced notebook:
 """
 from __future__ import annotations
 
+import argparse
+import base64
+import json
+import lzma
 import re
 from pathlib import Path
 
@@ -19,8 +23,46 @@ import nbformat as nbf
 REPO = Path(__file__).resolve().parent.parent
 SRC_DIR = REPO / "src" / "novartis"
 OUT_PATH = REPO / "notebooks" / "novartis_submission.ipynb"
+DEFAULT_SO = REPO / "rust" / "novartis_rs" / "target" / "release" / "libnovartis_rs.so"
 
-MODULE_ORDER = ("data.py", "metric.py", "recipes.py", "rankers.py", "final_pipeline.py")
+MODULE_ORDER = ("native.py", "data.py", "metric.py", "recipes.py", "rankers.py", "final_pipeline.py")
+
+
+def native_notebook_cell(native_src: str, so_bytes: bytes | None) -> str:
+    """Return a self-contained notebook cell defining global `native` (ModuleType).
+
+    `metric.py`, `rankers.py` and `final_pipeline.py` are inlined after this cell in the
+    notebook's global namespace; `clean_module_source` removes their `from . import native`
+    lines so they resolve this exact `native` object. If `native` fails to load the
+    embedded `.so` (wrong platform, glibc mismatch, `NBC_DISABLE_NATIVE=1`, etc.), it
+    exposes `available() -> False` and every caller uses pure NumPy/SciPy immediately.
+    """
+    b64_literal = '""'
+    if so_bytes is not None:
+        comp = lzma.compress(so_bytes, preset=6)
+        b64 = base64.b64encode(comp).decode("ascii")
+        lines = [b64[i:i + 96] for i in range(0, len(b64), 96)]
+        b64_literal = "(\n" + "\n".join(f'        "{s}"' for s in lines) + "\n    )"
+    src_literal = json.dumps(native_src)
+    return (
+        "# =====================================================================\n"
+        "# Embedded runtime bridge `native` (ctypes to optional Rust/Rayon .so)\n"
+        "# The .so is unpacked ONLY to a private temp dir in /tmp (never /kaggle/working).\n"
+        "# Set NBC_DISABLE_NATIVE=1 or use fallback to force pure NumPy.\n"
+        "# =====================================================================\n"
+        "import sys as _sys\n"
+        "import types as _types\n\n"
+        f"_EMB_SO_B64 = {b64_literal}\n\n"
+        "native = _types.ModuleType(\"novartis_native_runtime\")\n"
+        "native.__file__ = \"<embedded native.py>\"\n"
+        "if _EMB_SO_B64:\n"
+        "    native._EMBEDDED_SO_XZ_B64 = _EMB_SO_B64\n"
+        "_sys.modules[\"novartis_native_runtime\"] = native\n"
+        f"_native_code = {src_literal}\n"
+        "exec(compile(_native_code, \"<src/novartis/native.py>\", \"exec\"), native.__dict__)\n"
+        "print(f\"[native] Rust FFI backend available: {bool(native.available())} "
+        "(pure NumPy fallback is automatic)\")\n"
+    )
 
 
 def clean_module_source(path: Path) -> str:
@@ -118,7 +160,10 @@ import numpy as np
 import pandas as pd
 
 # Keep thread counts conservative and predictable on Kaggle's CPU/GPU runners.
+# MP_WORKERS parallelizes independent fold/full-recipe fits via multiprocessing (1 thread each).
+# When MP_WORKERS == 1, fits run sequentially in one process using N_THREADS for BLAS/Rayon.
 N_THREADS = min(4, max(1, (os.cpu_count() or 2)))
+MP_WORKERS = int(os.environ.get("NBC_MP_WORKERS", str(min(4, max(1, os.cpu_count() or 1)))))
 os.environ.setdefault("NBC_THREADS", str(N_THREADS))
 os.environ.setdefault("OMP_NUM_THREADS", str(N_THREADS))
 os.environ.setdefault("OPENBLAS_NUM_THREADS", str(N_THREADS))
@@ -143,21 +188,114 @@ OUT_DIR.mkdir(parents=True, exist_ok=True)
 os.environ["NBC_THREADS"] = str(N_THREADS)
 
 print(f"Config ready: BLEND_VARIANT={BLEND_VARIANT}, SEEDS={SEEDS}, N_SPLITS={N_SPLITS}, QUICK={QUICK}, RUN_CV={RUN_CV}")
-print(f"Threads={N_THREADS}, OUT_DIR={OUT_DIR}")
+print(f"Threads per seq run={N_THREADS}, MP_WORKERS={MP_WORKERS}, logical CPUs={os.cpu_count()}, OUT_DIR={OUT_DIR}")
 '''
 
 
-def build(nb_out: Path = OUT_PATH) -> Path:
+def package_bootstrap_cell(module_sources: dict[str, str], so_bytes: bytes | None) -> str:
+    """Self-contained bootstrap cell writing a real Python package into a private /tmp dir.
+
+    Why a real on-disk package in /tmp (never in `OUT_DIR` / `/kaggle/working`):
+    `multiprocessing` with the `spawn` start method pickles worker entry points by
+    qualified module name and imports them in fresh interpreters. Functions defined in a
+    Jupyter cell live in `__main__` (`__file__` is None inside ipykernel) and cannot be
+    unpickled by `spawn` children. Writing the original package modules to
+    `tempfile.mkdtemp(prefix="nbc_rt_pkg_")` (0700, outside `OUT_DIR`) and importing them as
+    `nbc_rt_pkg.*` makes `spawn` pools work identically in Jupyter and plain Python.
+
+    The Rust `.so` (when built & embedded) is xz/lzma-compressed + base64-encoded inside
+    `nbc_rt_pkg/native.py` (module-level `_EMBEDDED_SO_XZ_B64` global, read by `native.py`).
+    Loading it uses memory -> `/tmp` private dir via `native.py`'s own logic, with instant
+    pure NumPy fallback when unavailable or when `NBC_DISABLE_NATIVE=1`.
+    """
+    if so_bytes is not None:
+        comp = lzma.compress(so_bytes, preset=6)
+        b64 = base64.b64encode(comp).decode("ascii")
+        chunks = [b64[i:i + 96] for i in range(0, len(b64), 96)]
+        lit = "(\n" + "\n".join(f'    "{s}"' for s in chunks) + "\n)\n"
+        module_sources = dict(module_sources)
+        module_sources["native.py"] = "_EMBEDDED_SO_XZ_B64 = " + lit + "\n" + module_sources["native.py"]
+
+    lines = ["_PKG_SOURCES = {"]
+    for k in MODULE_ORDER:
+        lines.append(f"    {k!r}: {module_sources[k]!r},")
+    lines.append("}")
+    dict_literal = "\n".join(lines)
+
+    code = rf'''from __future__ import annotations
+
+import os as _os
+import sys as _sys
+import tempfile as _tempfile
+from pathlib import Path as _Path
+
+# Private temp dir in the OS temp directory (typically /tmp on Kaggle; NEVER /kaggle/working
+# or OUT_DIR). It holds pure Python source files (plus only the public-repo Rust .so that was
+# embedded as code — never competition data, patient IDs or predictions).
+{dict_literal}
+
+_PKG_ROOT = _Path(_tempfile.mkdtemp(prefix="nbc_rt_pkg_"))
+try:
+    _os.chmod(_PKG_ROOT, 0o700)
+except Exception:
+    pass
+_PKG_DIR = _PKG_ROOT / "nbc_rt_pkg"
+_PKG_DIR.mkdir(mode=0o700)
+(_PKG_DIR / "__init__.py").write_text(
+    '"""Self-contained Novartis survival runtime package (written to private /tmp)."""\n',
+    encoding="utf-8",
+)
+for _fn, _src in _PKG_SOURCES.items():
+    (_PKG_DIR / _fn).write_text(_src, encoding="utf-8")
+# Ensure spawned `spawn` workers inherit this directory via `sys.path` in preparation data.
+_sys.path.insert(0, str(_PKG_ROOT))
+
+import nbc_rt_pkg.native as native  # noqa: E402
+import nbc_rt_pkg.data as _m_data  # noqa: E402
+import nbc_rt_pkg.metric as _m_metric  # noqa: E402
+import nbc_rt_pkg.recipes as _m_recipes  # noqa: E402
+import nbc_rt_pkg.rankers as _m_rankers  # noqa: E402
+import nbc_rt_pkg.final_pipeline as _m_fp  # noqa: E402
+
+# Bind module-level globals used by the EDA, RUN and VERIFY cells below.
+ID = _m_data.ID
+TABLES = _m_data.TABLES
+find_data_root = _m_data.find_data_root
+load_split = _m_data.load_split
+validate_train_labels = _m_data.validate_train_labels
+run_final_pipeline = _m_fp.run_final_pipeline
+
+# When Rust loaded on the parent, point `NBC_RUST_LIB` at the already-extracted .so so
+# spawned workers load the exact same shared library immediately (still honoring
+# `NBC_DISABLE_NATIVE=1`, which `native.available()` checks dynamically).
+if native.available() and getattr(native, "_LIB_PATH", None):
+    _os.environ["NBC_RUST_LIB"] = str(native._LIB_PATH)
+else:
+    _os.environ.pop("NBC_RUST_LIB", None)
+
+print(f"[native] Rust FFI backend available: {{bool(native.available())}} (pure NumPy fallback is automatic)")
+print(f"[runtime] Self-contained package 'nbc_rt_pkg' ready for multiprocessing spawn (temp outside OUT_DIR)")
+'''
+    compile(code, "<pkg_bootstrap_cell>", "exec")
+    return code
+
+
+def build(nb_out: Path = OUT_PATH, so_path: Path | None = None, embed_so: bool = True) -> Path:
     nb = nbf.v4.new_notebook()
     cells = [nbf.v4.new_markdown_cell(MD_INTRO), nbf.v4.new_markdown_cell(MD_METHOD)]
     cells.append(nbf.v4.new_code_cell(CONFIG_CELL))
 
-    for fname in MODULE_ORDER:
-        p = SRC_DIR / fname
-        body = clean_module_source(p)
-        cell_src = f"# =====================================================================\n# Inlined from src/novartis/{fname} (no external repo needed at runtime)\n# =====================================================================\nfrom __future__ import annotations\n\n{body}\n"
-        compile(cell_src, f"<{fname}>", "exec")
-        cells.append(nbf.v4.new_code_cell(cell_src))
+    so_bytes = None
+    if embed_so:
+        cand = Path(so_path) if so_path is not None else DEFAULT_SO
+        if cand.is_file():
+            so_bytes = cand.read_bytes()
+            print(f"[build] Embedding Rust .so from {cand} ({len(so_bytes)} bytes raw)")
+
+    module_sources = {fname: (SRC_DIR / fname).read_text(encoding="utf-8") for fname in MODULE_ORDER}
+    for fname, src in module_sources.items():
+        compile(src, f"src/novartis/{fname}", "exec")
+    cells.append(nbf.v4.new_code_cell(package_bootstrap_cell(module_sources, so_bytes)))
 
     cells.append(nbf.v4.new_markdown_cell(
         "## Podgląd danych (tylko statystyki zbiorcze)\n"
@@ -218,6 +356,8 @@ try:
         save_summary_csv=False,          # keep /kaggle/working clean: only submission.csv
         trial_weights=dict(TRIAL_WEIGHTS),
         reg_weights=dict(REGISTRY_WEIGHTS),
+        mp_workers=int(MP_WORKERS),
+        rayon_threads=int(N_THREADS),
     )
     print(f"Pipeline finished cleanly in {time.perf_counter() - t_run0:.1f}s.")
 except Exception as exc:
@@ -289,5 +429,17 @@ print(f"prediction min/mean/median/max: {_pred_vals.min():.4f} / {_pred_vals.mea
 
 
 if __name__ == "__main__":
-    p = build(OUT_PATH)
+    ap = argparse.ArgumentParser(description="Build self-contained Kaggle submission notebook.")
+    ap.add_argument("--so", type=Path, default=None, help="Path to libnovartis_rs.so to embed (base64+xz).")
+    ap.add_argument("--no-so", action="store_true", help="Build pure-Python fallback notebook without embedded .so.")
+    ap.add_argument("--out", type=Path, default=OUT_PATH)
+    args = ap.parse_args()
+    p = build(args.out, so_path=args.so, embed_so=not args.no_so)
+    # Enforce clean metadata: no executed outputs, no execution_count.
+    nb_chk = nbf.read(str(p), as_version=4)
+    for c in nb_chk.cells:
+        if c.cell_type == "code":
+            c["outputs"] = []
+            c["execution_count"] = None
+    nbf.write(nb_chk, str(p))
     print(f"Notebook written: {p} ({p.stat().st_size / 1024:.1f} KB)")

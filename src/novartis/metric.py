@@ -16,13 +16,39 @@ from __future__ import annotations
 
 import numpy as np
 
+from . import native
+
 
 def harrell_c(time, event, risk) -> float:
     """Harrell's C-index for risk scores (higher risk = earlier event).
 
-    Returns ``nan`` when a slice has zero comparable pairs (only happens on tiny
-    synthetic slices; never on the full competition study strata).
+    Uses the Rust O(n log n) Fenwick kernel via ctypes when available and
+    `NBC_DISABLE_NATIVE` is unset; otherwise pure NumPy O(n^2/256) implementation.
+    Returns ``nan`` when a slice has zero comparable pairs.
     """
+    t = np.asarray(time, dtype=np.float64).ravel()
+    e = np.asarray(event).ravel()
+    r = np.asarray(risk, dtype=np.float64).ravel()
+    if native.available() and t.size == e.size == r.size and t.size >= 4:
+        out = native.harrell_c_many(t, np.asarray(e, dtype=np.float64), r[None, :])
+        if out is not None:
+            return float(out[0])
+    return _harrell_c_numpy(time, event, risk)
+
+
+def harrell_c_batch(time, event, risks_2d) -> np.ndarray:
+    """Compute Harrell C for each row of `risks_2d` (shape (models, n))."""
+    t = np.asarray(time, dtype=np.float64).ravel()
+    r = np.asarray(risks_2d, dtype=np.float64)
+    if native.available():
+        out = native.harrell_c_many(t, np.asarray(event, dtype=np.float64), r)
+        if out is not None:
+            return out
+    return np.asarray([_harrell_c_numpy(time, event, row) for row in r], dtype=np.float64)
+
+
+def _harrell_c_numpy(time, event, risk) -> float:
+    """Pure NumPy reference implementation (kept verbatim for fallback/tests)."""
     t = np.asarray(time, dtype=np.float64).ravel()
     e = np.asarray(event).ravel()
     r = np.asarray(risk, dtype=np.float64).ravel()

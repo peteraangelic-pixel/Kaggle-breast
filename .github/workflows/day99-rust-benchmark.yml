@@ -1,0 +1,57 @@
+name: Day99 Rust Rayon benchmark
+on:
+  push:
+    branches: [codex/day99-survival]
+    paths:
+      - '.github/workflows/day99-rust-benchmark.yml'
+      - 'experiments/codex_day99/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: day99-rust-benchmark-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  compare:
+    if: github.ref == 'refs/heads/codex/day99-survival'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: experiments/codex_day99
+        shell: bash
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Rust and locked Rayon dependencies
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup run stable cargo test --release --locked
+          rustup run stable cargo build --release --locked
+          rustup run stable rustc --version
+      - name: Install Python dependencies
+        run: python -m pip install numpy pandas scipy scikit-learn threadpoolctl kaggle
+      - name: Benchmark synthetic C-index and pairwise loss
+        env:
+          RAYON_NUM_THREADS: '2'
+        run: |
+          echo "Logical processors on runner: $(nproc)"
+          RAYON_NUM_THREADS=2 python perf_native.py --n 1146 --models 32 --workers 2
+      - name: Compare full search using authorized Kaggle input
+        env:
+          RAYON_NUM_THREADS: '1'
+          DAY99_KAGGLE_SECRET: ${{ secrets.KAGGLEBREAST }}
+        run: |
+          if [ -z "$DAY99_KAGGLE_SECRET" ]; then
+            echo "Kaggle secret unavailable; synthetic benchmark completed."
+            exit 0
+          fi
+          python actions_compare.py --workers 2 --repeats 1

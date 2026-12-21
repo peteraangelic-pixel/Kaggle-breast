@@ -3,9 +3,7 @@ on:
   push:
     branches: ['arena/926955cb-kaggle-breast']
     paths:
-      - 'rust/**'
       - 'scripts/bridge/**'
-      - 'benchmarks/**'
       - '.github/workflows/arena-bridge.yml'
   workflow_dispatch:
 permissions:
