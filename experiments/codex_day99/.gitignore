@@ -11,3 +11,6 @@ test/
 .env
 kaggle.json
 *.so
+
+/native/target/
+/target/
