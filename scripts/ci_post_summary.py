@@ -76,7 +76,7 @@ def main() -> int:
             meta = f"sha256={sha}\nraw_len={len(raw)}\nb64_lzma_len={len(text)}\nchunks={int(len(text) + args.chunk_size - 1) // args.chunk_size}\n"
         else:
             text = args.file.read_text(encoding="utf-8", errors="replace")
-            text = re.sub(r"\b[0-9a-f]{16}\b", "<REDACTED16>", text)
+            text = re.sub(r"(?<![0-9A-Za-z])(?=[0-9a-f]*[a-f])[0-9a-f]{16}(?![0-9A-Za-z])", "<REDACTED16>", text)
             if args.tail > 0 and len(text) > args.tail:
                 text = text[-args.tail:]
             meta = None

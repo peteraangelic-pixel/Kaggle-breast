@@ -418,6 +418,7 @@ pub unsafe extern "C" fn nb_prep_fit(args: *const PrepFitArgs) -> i32 {
         let n = a.n;
         let p = a.p;
         let xs = std::slice::from_raw_parts(a.x, n * p);
+        let ztab: &[f64] = std::slice::from_raw_parts(a.z_tab, 2 * n + 1);
         let m_s = std::slice::from_raw_parts_mut(a.med, p);
         let l_s = std::slice::from_raw_parts_mut(a.lo, p);
         let h_s = std::slice::from_raw_parts_mut(a.hi, p);
@@ -535,7 +536,7 @@ pub unsafe extern "C" fn nb_prep_fit(args: *const PrepFitArgs) -> i32 {
                         }
                         if ucnt > 10 {
                             let mut col = vec![0.0f64; n];
-                            let ztab = std::slice::from_raw_parts(a.z_tab, 2 * n + 1);
+                            
                             for i in 0..n {
                                 let xv = base[i];
                                 let lidx = sorted.partition_point(|&v| v < xv);
