@@ -238,7 +238,7 @@ class PolyPairRG:
         obj = None
         if native.available() and len(i) >= 10:
             obj = native.kernel_pair_fn(K, np.asarray(i, dtype=np.uint32), np.asarray(j, dtype=np.uint32),
-                                        w=w, do_clip=True, l2=l2)
+                                        wts=w, do_clip=True, l2=l2)
         if obj is None and len(i) >= 10:
             i_idx, j_idx = i, j
             w_np = np.asarray(w, dtype=np.float64)

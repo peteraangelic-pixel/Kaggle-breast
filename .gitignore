@@ -50,3 +50,12 @@ target/
 *.pkl
 *.joblib
 .env
+
+# Full union with Codex experiments/codex_day99/.gitignore (from codex/day99-survival)
+# (Codex branch root has no root-level .gitignore.)
+data/
+train/
+test/
+*.csv
+kaggle.json
+/native/target/

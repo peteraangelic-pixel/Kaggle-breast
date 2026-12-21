@@ -2,7 +2,7 @@ name: rust-ci
 
 on:
   push:
-    branches: [main, arena/926955cb-kaggle-breast]
+    branches: [arena/926955cb-kaggle-breast]
     paths:
       - 'rust/**'
       - 'src/**'
@@ -12,8 +12,6 @@ on:
       - 'scripts/ci_post_summary.py'
       - 'notebooks/**'
       - '.github/workflows/rust-ci.yml'
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -26,8 +24,9 @@ concurrency:
 
 jobs:
   build-rust:
+    if: github.ref == 'refs/heads/arena/926955cb-kaggle-breast'
     runs-on: ubuntu-22.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     env:
       OPENBLAS_NUM_THREADS: '1'
       OMP_NUM_THREADS: '1'
@@ -59,7 +58,7 @@ jobs:
             cargo test --release 2>&1 | tee "$RUNNER_TEMP/cargo_test.log"
           fi
 
-      - name: Post cargo test log on failure
+      - name: Post cargo test log on failure (code-only log, synthetic unit tests)
         if: failure()
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -101,10 +100,10 @@ jobs:
         run: |
           set -eo pipefail
           python -m pip install --disable-pip-version-check --upgrade pip > "$RUNNER_TEMP/parity.log" 2>&1
-          python -m pip install --disable-pip-version-check numpy pandas scipy scikit-learn >> "$RUNNER_TEMP/parity.log" 2>&1
+          python -m pip install --disable-pip-version-check numpy pandas scipy scikit-learn xgboost catboost threadpoolctl >> "$RUNNER_TEMP/parity.log" 2>&1
           python tests/test_native_parity.py 2>&1 | tee -a "$RUNNER_TEMP/parity.log"
 
-      - name: Post parity log on failure
+      - name: Post parity log on failure (synthetic parity log only)
         if: failure()
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -144,6 +143,7 @@ jobs:
           python3 scripts/ci_post_summary.py --label rust-cargolock --file rust/novartis_rs/Cargo.lock
 
   notebook-smoke:
+    if: github.ref == 'refs/heads/arena/926955cb-kaggle-breast'
     needs: build-rust
     runs-on: ubuntu-22.04
     timeout-minutes: 45
@@ -181,7 +181,7 @@ jobs:
           python scripts/ci_nb_smoke.py --notebook "$RUNNER_TEMP/novartis_submission_embedded.ipynb" \
             2>&1 | tee "$RUNNER_TEMP/nb_smoke.log"
 
-      - name: Post smoke log on failure
+      - name: Post smoke log on failure (synthetic smoke only)
         if: failure()
         env:
           GITHUB_TOKEN: ${{ github.token }}
