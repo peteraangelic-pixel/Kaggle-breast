@@ -1,0 +1,13 @@
+__pycache__/
+.ipynb_checkpoints/
+data/
+train/
+test/
+*.csv
+*.parquet
+*.zip
+*.pkl
+*.joblib
+.env
+kaggle.json
+*.so
