@@ -1,1 +1,185 @@
-# Kaggle-breast
+# Novartis — Breast Cancer Progression Prediction (PFS) — Kaggle Code Competition
+
+Self-contained **Kaggle Code Competition** notebook (`notebooks/novartis_submission.ipynb`) and
+importable Python package (`src/novartis`) with an optional **Rust/Rayon shared library**
+(`rust/novartis_rs`) that accelerates hot kernels through `ctypes` and **automatically falls back to
+pure NumPy/SciPy** when the `.so` cannot be loaded (or `NBC_DISABLE_NATIVE=1` is set).
+
+> **Competition task:** predict risk of disease progression **after day 99**, using baseline
+> (`train.csv` / `test.csv`) and longitudinal tables restricted to **`day <= 99`** only.
+> Metric: `0.5 * C(STUDYTYPE == 1) + 0.5 * C(STUDYTYPE == 2)` (Harrell's C; higher `prediction` =
+> higher risk / earlier progression). Output file: **`submission.csv`** (`USUBJID,prediction`).
+
+---
+
+## 1. Rules & data-privacy compliance (Competition Rule B(5))
+
+- **Competition Use Only.** Competition data is only ever processed on Kaggle (by the notebook) or
+  inside private GitHub Actions runners (for timed benchmarks). It is **never** committed to GitHub,
+  never uploaded as an artifact, and never published.
+- **Notebook works 100% offline (`Internet OFF`, zero `pip install`)** on Kaggle's preinstalled CPU
+  image (`numpy`, `pandas`, `scipy`, `scikit-learn`, `xgboost`, `catboost`; `threadpoolctl` used
+  with a safe `try/except`). The Rust `.so` (compiled on `ubuntu-22.04` against glibc ≤ 2.35, with
+  **no** `target-cpu=native`) is embedded inside the notebook as **xz/lzma + base64** and unpacked
+  **only into a private `0700` directory under `/tmp`** — never into `/kaggle/working`.
+- **`spawn` multiprocessing, not `fork`.** The notebook writes an importable package
+  `nbc_rt_pkg` into a private `/tmp/nbc_rt_pkg_*` directory (`0700`) and prepends its parent
+  directory to `sys.path` **before** creating any pool. `spawn` workers import
+  `nbc_rt_pkg.final_pipeline` cleanly from disk (Jupyter's `__main__` has `__file__ is None`,
+  which breaks `spawn` for notebook-defined functions). Every worker pins BLAS/OpenMP,
+  XGBoost/CatBoost/ExtraTrees (`NBC_THREADS`), and Rust/Rayon to **1 thread**.
+- **Triple fallback in the notebook:** (1) immediate constant `0.5` `submission.csv` written before
+  training starts; (2) ridge-Cox checkpoint `submission.csv`; (3) full 4-recipe blend with
+  per-recipe failure tolerance. `save_summary_csv=False` so `OUT_DIR` (`/kaggle/working`) contains
+  **only** `submission.csv`.
+- **No `USUBJID` or patient rows in logs or notebook outputs.** Only aggregate counts, shapes,
+  feature dimensions and aggregate Harrell C on training registry slices are printed.
+- **Strictly read-only Kaggle access; zero Kaggle submissions by us.** Benchmark CI downloads
+  competition data read-only (`kagglehub.competition_download` or `kaggle competitions download`)
+  into private `/tmp` directories (`umask 077`, dirs `0700`, credential `access_token` files `0600`
+  via `KAGGLE_CONFIG_DIR`) and removes them on exit. Only allowlisted **aggregate** JSON metrics
+  (timings, counts, CPU model/`nproc`, aggregate Harrell C rounded to 6 decimals, pairwise run
+  correlations of aggregate scalars) are written to JSON artifacts.
+
+## 2. Recipes & public credits
+
+We gratefully acknowledge and credit the authors and open-source contributions of:
+
+### Codex Day99 reference (branch `codex/day99-survival`)
+- `experiments/codex_day99/` is copied **byte-for-byte** from `origin/codex/day99-survival`
+  (including `model.py`, `candidate.py`, `finalists.py`, `benchmark.py`, `rust_search.py`,
+  `native_backend.py`, `native_lib.rs`, `metric.c`, `perf_native.py`, `actions_compare.py`,
+  `day99_boost.ipynb`, `Cargo.toml`, `Cargo.lock`, etc.).
+- `.github/workflows/day99-rust-benchmark.yml` is **byte-identical** to Codex's workflow (still locked
+  to Codex's own branch `codex/day99-survival` — we deliberately do not modify it).
+- Our synthetic microbenchmarks reproduce Codex's `perf_native.input_data` (seed `20261221`) and
+  compare Codex's C quadratic FFI and Codex's Rust `day99_metric` (`day99_pair`) against pure
+  Python, NumPy, warmed `spawn` pools and our own Rust FFI.
+- Our real-data CI benchmarks run Codex `predict_final` (`CHOICE=2` in `finalists.py`) and
+  `variants` / `v2_boost` from `day99_boost.ipynb` cell 9 via **AST allowlist extraction of only
+  `def rank_predict` and `def variants`** — `locate`, `submit_boost` and the trailing
+  `submit_boost(locate())` call are **never executed**, and Kaggle submission is never called.
+
+### Public Kaggle recipes combined in our `src/novartis/rankers.py` ensemble
+Our four recipes (`bio`, `moh`, `core3`, `fork`) are Python adaptations of public Kaggle notebooks:
+- **`bio`** — `caoyupeng`, *V1 Probit* (public notebook, Apache-2.0; authors' public Kaggle claims:
+  trial C ≈ 0.65 local slices / public LB ≈ `0.71`).
+- **`moh`** — *Mohsen Alihosseini* (`moh` v5 recipe, public notebook; authors' public Kaggle quoted
+  trial C ≈ `0.74`).
+- **`core3`** — `prvsiyan`, *"Breasts and Hope"* (public notebook, Apache-2.0; authors' public
+  quoted trial C up to ~`0.76` / LB ≈ `0.71`).
+- **`fork`** — `kalidenaiarys` fork recipe (public notebook; quoted trial C in `0.74–0.76` range /
+  LB ≈ `0.71`).
+
+Blend weights are **fixed a priori** (notebook Variant 1: trial `{bio:0.45, core3:0.35, moh:0.20}`,
+registry `{fork:0.40, bio:0.35, core3:0.25}`). Ranks/probits are combined **within each `STUDYTYPE`
+group separately** so both halves of the `0.5*C(ST1) + 0.5*C(ST2)` metric are weighted 50/50.
+
+> **Crucial honesty note on CV / C numbers:**
+> Every row of public `train.csv` has `STUDYTYPE == 2` (registry). Trial patients (`STUDYTYPE == 1`)
+> appear only in hidden test data. Therefore, **any CV Harrell C computed on `train.csv` folds is
+> a "ST2 registry proxy"** — never the competition metric and never trial C. We never tune blend
+> weights on it. Numbers like public LB `0.71` or trial C `0.74–0.76` are claims belonging to the
+> original public recipes on Kaggle's trial slice — they are **not** our local CV numbers and are
+> **not** established by synthetic smoke tests or microbenchmarks.
+
+## 3. Rust/Rayon kernels (`rust/novartis_rs`) & what "Harrell speedup" really measures
+
+`cdylib` crate `novartis_rs` (`libnovartis_rs.so`) exports a C ABI consumed by `src/novartis/native.py`:
+
+| Kernel | Accelerates | Python/NumPy fallback |
+|---|---|---|
+| `nb_harrell_c_batch` | Harrell C in **O(n log n)** using Fenwick (BIT) over compressed ranks, with tie/censoring handling identical to reference | `_harrell_c_numpy` (vectorized 256-row blocked O(n²) NumPy) |
+| `nb_prep_fit` / `nb_prep_transform` | `ScalePrep` fit (`ScalePrep` median fill, q01/q99 winsorise, >5% NaN flags, >10-unique RankGauss via precomputed `norm.ppf` table) | pure NumPy / pandas `ScalePrep` |
+| `nb_cox_loss_grad` | Breslow Cox partial likelihood loss + gradient (risk-set sums over time-sorted rows) | `_cox_nll_grad` (vectorized NumPy) |
+| `nb_pair_obj_vec` / `nb_linear_pair_obj` / `nb_kernel_pair_obj` | Pairwise logistic loss + gradients (linear, RKHS/kernel with optional weights/clipping, score-vector rankfit) | NumPy `expit`/`logaddexp`/`bincount` |
+| `nb_pairenet_fit` | 200-step FISTA proximal loop for `PairElasticNetM` | Python/NumPy FISTA loop |
+| `nb_build_pairs` | Comparable pairs `(i, j)` | `np.where(...)` NumPy |
+
+- **Why Harrell C microbenchmarks can look like 100x–700x speedup:** that compares `O(n log n)`
+  Fenwick tree operations in compiled Rust against **quadratic `O(n²)` Python loops** (`py_metric`),
+  blocked `O(n²)` NumPy (`numpy_metric`) or quadratic C FFI (`metric.c`). It is primarily an
+  **algorithmic complexity difference plus Python-interpreter elimination**, not a magical free
+  lunch, and Harrell C is only a tiny fraction of total pipeline wall time (most runtime is fitting
+  scikit-learn / XGBoost / CatBoost / feature transforms).
+- **`nproc` vs Rayon threads:** Codex's published CI benchmark runner reported `nproc = 1`
+  (`RAYON_NUM_THREADS=1` / `workers=2` on a 1-core runner), meaning **no Rayon multi-core speedup**
+  was possible there. Our branch workflows report `cpu_count`, `sched_getaffinity` (`nproc`
+  equivalent), `nproc` shell output and CPU model explicitly, and report **both** 1-thread and
+  multi-thread Rust numbers so algorithmic gains are cleanly separated from multi-core gains.
+- **Build flags & glibc portability:** built on GitHub Actions **`ubuntu-22.04`** (glibc `2.35`)
+  with Rust `stable` default flags (no `target-cpu=native`); CI verifies via `objdump -T` that max
+  `GLIBC_x.y` symbol version ≤ `2.35`. `Cargo.lock` is committed for reproducible `--locked` builds.
+- **No loose binaries committed to git:** `target/`, `*.so`, `*.o` and `*.d` are gitignored; the
+  `.so` travels only inside the notebook's lzma+base64 string (and ephemeral CI artifacts on
+  private runner disks / GitHub artifacts of the public repo's own compiled code).
+
+## 4. Local package usage
+
+```python
+import sys
+sys.path.insert(0, "src")
+from novartis.final_pipeline import run_final_pipeline
+
+run_final_pipeline(
+    data_root="/path/to/competition/data",  # contains train.csv, test.csv, train/, test/
+    out_dir="local_submission_out",
+    seeds=(2026, 2027, 2028),
+    n_splits=5,
+    quick=False,
+    run_cv=True,
+    save_summary_csv=False,   # leaves ONLY submission.csv in out_dir
+    mp_workers=4,             # `spawn` processes; each pinned to 1 thread internally
+)
+```
+
+`NBC_DISABLE_NATIVE=1` forces pure NumPy/SciPy fallback immediately (checked dynamically on each
+`native.available()` call, in both parent and spawned workers). `NBC_RUST_LIB=/path/to/libnovartis_rs.so`
+selects an explicit `.so` path (used in CI so tests can locate the freshly built library without
+copying it into `target/`).
+
+## 5. Branch-gated GitHub Actions CI & benchmarks
+
+All our new workflows run **only** on branch **`arena/926955cb-kaggle-breast`** (in `push.branches`
+and in job-level `if` conditions), with `permissions` restricted to `contents: read` plus narrowly
+scoped `checks: write` for posting compiler/parity/smoke summaries and base64 `.so` payloads through
+the GitHub Checks API (useful in network sandboxes where GitHub log downloads redirect to blocked
+Azure blob storage hosts; benchmark results are also written as allowlisted JSON artifacts):
+
+- `.github/workflows/rust-ci.yml` (`ubuntu-22.04`):
+  1. `cargo test --release`, `cargo build --release`;
+  2. verifies `objdump -T` max `GLIBC_` ≤ `2.35`;
+  3. runs `tests/test_native_parity.py` — parity of Rust vs `NBC_DISABLE_NATIVE=1` pure NumPy on
+     synthetic data (Harrell C on 80 tie/censoring/NaN slices, pair order, `ScalePrep` 5 configs +
+     extreme extrapolated values, Cox loss/grad and model fits, linear/spline/pairwise-elastic-net
+     models, weighted and unweighted kernel pair closures);
+  4. builds the embedded `.so` notebook into `$RUNNER_TEMP` (outside repo tree) and runs
+     `scripts/ci_nb_smoke.py` via `nbclient` on synthetic data twice (`native` + `spawn` workers=2,
+     and `NBC_DISABLE_NATIVE=1` pure Python fallback + `spawn` workers=2), asserting zero 16-hex or
+     USUBJID leaks in cell outputs, `out_dir == ["submission.csv"]` and Pearson r > 0.99.
+- `.github/workflows/benchmarks.yml` (`ubuntu-latest`):
+  - `synthetic-bench`: synthetic microbenchmarks (`benchmarks/synthetic_microbench.py`) with 1-thread
+    and multi-thread Rust, Codex C FFI and Codex Rust FFI, Python loops/NumPy and warmed pools;
+  - `real-data-bench`: downloads competition data read-only via `KAGGLEBREAST` secret in isolated
+    subprocess with captured output (never using `kaggle competitions submit`), measures:
+    * our `run_final_pipeline` on identical folds/seeds (`(2026,)`, 5 folds, `quick=False`) with:
+      NumPy sequential, NumPy `spawn` pool, Rust `spawn` pool, Rust sequential + Rayon threads;
+    * Codex `predict_final` (`CHOICE=2`) with NumPy `rankfit` (sequential and `spawn` pool),
+      Codex Rust `rankfit` and our Rust `rankfit` on the same pool;
+    * Codex `variants` / `v2_boost` (sequential vs `spawn` pool) — labeled as a **different recipe**
+      from `predict_final` and from our 4-recipe blend;
+    * Codex 77-config `benchmark.py` sweep via `rust_search.main` comparing C FFI vs Rust `backend`
+      on identical folds and confirming `max_abs_c_diff_c_vs_rust`.
+
+## 6. Local repository layout
+
+- `notebooks/novartis_submission.ipynb` — deliverable Kaggle notebook (upload via Kaggle UI →
+  Import Notebook → Save & Run All → Submit). We never submit via API ourselves.
+- `src/novartis/` — importable package (`data`, `recipes`, `rankers`, `metric`, `native`,
+  `final_pipeline`, `synthetic`).
+- `rust/novartis_rs/` — Rust `cdylib` crate (`Cargo.toml`, `Cargo.lock`, `src/lib.rs`).
+- `scripts/` — `build_notebook.py` (builds notebook embedding a given `.so`), `ci_nb_smoke.py`
+  (end-to-end synthetic nbclient smoke), `ci_post_summary.py` (Checks API text summaries).
+- `benchmarks/` — `synthetic_microbench.py` and `real_data_bench.py` (aggregate-only real data).
+- `tests/test_native_parity.py` — synthetic parity tests for every FFI kernel.
+- `experiments/codex_day99/` — unmodified reference files from Codex (`codex/day99-survival`).

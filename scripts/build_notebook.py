@@ -214,7 +214,15 @@ def package_bootstrap_cell(module_sources: dict[str, str], so_bytes: bytes | Non
         chunks = [b64[i:i + 96] for i in range(0, len(b64), 96)]
         lit = "(\n" + "\n".join(f'    "{s}"' for s in chunks) + "\n)\n"
         module_sources = dict(module_sources)
-        module_sources["native.py"] = "_EMBEDDED_SO_XZ_B64 = " + lit + "\n" + module_sources["native.py"]
+        emb_block = "_EMBEDDED_SO_XZ_B64 = " + lit.rstrip("\n") + "\n\n"
+        base_src = module_sources["native.py"]
+        m_fut = re.search(r"^from __future__ import annotations[^\n]*\n", base_src, flags=re.M)
+        if m_fut:
+            pos = m_fut.end()
+            module_sources["native.py"] = base_src[:pos] + "\n" + emb_block + base_src[pos:]
+        else:
+            module_sources["native.py"] = emb_block + base_src
+        compile(module_sources["native.py"], "nbc_rt_pkg/native.py", "exec")
 
     lines = ["_PKG_SOURCES = {"]
     for k in MODULE_ORDER:
