@@ -11,10 +11,6 @@ name: kaggle-submit
 # Kaggle / runner RAM — only aggregate limits, statuses, `submission_ref` IDs and `public_score` are posted
 # via Check Run `ci-sum-kaggle-submit`. Final Submissions selection is left to the user.
 on:
-  push:
-    branches: [arena/926955cb-kaggle-breast]
-    paths:
-      - '.github/workflows/kaggle-submit.yml'
   workflow_dispatch:
     inputs:
       mode:
