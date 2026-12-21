@@ -403,6 +403,34 @@ def run_probe(summary_path: Path) -> int:
         summary["auth_ok"] = True
         summary["auth_kind"] = auth_kind
         summary["limits"] = _read_limits_dict(api)
+        try:
+            subs = api.competition_submissions(COMP_SLUG, page_number=1, page_size=20) or []
+            recs = []
+            for it in list(subs)[:15]:
+                if it is None:
+                    continue
+                sname = _status_name(getattr(it, "status", None))
+                psc = None
+                if sname == "COMPLETE":
+                    raw_ps = getattr(it, "public_score", None)
+                    try:
+                        psc = float(raw_ps) if raw_ps is not None and str(raw_ps).strip() != "" else None
+                    except Exception:
+                        psc = None
+                dt_raw = getattr(it, "date", None)
+                dt_s = redact(str(dt_raw), 40) if dt_raw is not None else ""
+                rec = {
+                    "ref": int(getattr(it, "ref", 0) or 0),
+                    "date": dt_s,
+                    "status": sname,
+                    "public_score": psc,
+                    "file_name": redact(getattr(it, "file_name", ""), 60),
+                    "description_redacted": redact(getattr(it, "description", ""), 120),
+                }
+                recs.append(rec)
+            summary["recent_submissions"] = recs
+        except BaseException as exc_cs:
+            summary["recent_submissions_error"] = classify_exc(exc_cs)
         summary["probe_ok"] = True
         write_summary_atomic(summary_path, summary)
         print(f"[probe] Read-only limits OK: {summary['limits']}. Pushed 0 kernels, submitted 0.", flush=True)
