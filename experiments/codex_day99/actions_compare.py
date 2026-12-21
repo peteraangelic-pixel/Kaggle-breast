@@ -47,17 +47,33 @@ def fetch(directory):
     cfg.mkdir(mode=0o700)
     env["KAGGLE_CONFIG_DIR"]=str(cfg)
     # Do not expose secrets or server error payloads even if the request fails.
-    result=subprocess.run(["kaggle","competitions","download","-c","novartis-breastcancer",
-                           "-p",str(directory),"--quiet"],env=env,stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL,timeout=240)
+    result=subprocess.run(["kaggle","competitions","download","novartis-breastcancer",
+                           "-p",str(directory),"--quiet"],env=env,stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE,timeout=240)
     if result.returncode:
-        raise RuntimeError("Kaggle download failed; check participation and secret format")
+        # Fixed diagnostic categories only; never output the CLI response.
+        desc=(result.stdout+result.stderr).lower()
+        reason="unknown CLI failure"
+        if b"401" in desc or b"unauthorized" in desc: reason="authentication rejected"
+        elif b"403" in desc or b"forbidden" in desc: reason="access denied / rules acceptance"
+        elif b"404" in desc or b"not found" in desc: reason="competition/archive not found"
+        elif b"unrecognized arguments" in desc or b"usage:" in desc: reason="CLI argument failure"
+        elif b"token" in desc or b"credential" in desc: reason="credential configuration"
+        print("Download status:",reason,flush=True)
+        raise RuntimeError("Kaggle download failed")
+    print("Download status: success",flush=True)
     root=directory/"data"
     root.mkdir(mode=0o700)
-    with zipfile.ZipFile(directory/"novartis-breastcancer.zip") as z:
+    archives=list(directory.glob("*.zip"))
+    if len(archives)!=1:
+        print("Archive status: expected a single zip",flush=True)
+        raise RuntimeError("Unexpected downloads")
+    with zipfile.ZipFile(archives[0]) as z:
         if set(z.namelist())!=EXPECTED or len(z.namelist())!=len(EXPECTED):
+            print("Archive status: unexpected file list",flush=True)
             raise RuntimeError("Unexpected archive schema")
         z.extractall(root)
+    print("Archive status: schema verified",flush=True)
     return root
 
 
