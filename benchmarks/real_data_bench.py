@@ -83,6 +83,233 @@ FETCH_SAFE_LINE_RE = re.compile(
 FIXED_TRIAL_W = {"bio": 0.45, "core3": 0.35, "moh": 0.20}
 FIXED_REG_W = {"fork": 0.40, "bio": 0.35, "core3": 0.25}
 
+# Whitelist of aggregate model/recipe keys permitted in benchmark JSON output.
+STEP1_MODEL_NAMES = (
+    "bio", "moh", "core3", "fork", "oof_blend_trialW", "oof_blend_regW",
+)
+
+
+def _finite_round(val, ndigits: int = 6):
+    try:
+        import math
+        f = float(val)
+        if not math.isfinite(f):
+            return None
+        return round(f, ndigits)
+    except Exception:
+        return None
+
+
+def summarize_summary_df(res: dict) -> dict:
+    """Extract ONLY aggregate rows from `res['summary_df']` into a plain JSON dict.
+
+    Handles both pipeline shapes without crashing:
+      * normal shape: DataFrame with `model` plus `c_all`, `c_pseudo_trial`,
+        `c_complete_5tabs`, `c_no_vs_after_63` (4 training OOF slices);
+      * fallback shape: DataFrame with `recipe`, `fit_cpu_seconds`, `cv_reps`
+        (built from `summary_rows` when no OOF recipes are available).
+    Never includes patient vectors or OOF arrays — only whitelisted model names and scalars.
+    """
+    sdf = res.get("summary_df")
+    out = {
+        "used_fallback": bool(res.get("used_fallback", False)),
+        "summary_df_shape": [int(sdf.shape[0]), int(sdf.shape[1])] if hasattr(sdf, "shape") else None,
+        "summary_df_schema": None,
+        "models": {},
+        "recipe_timing_rows": {},
+    }
+    if sdf is None or not hasattr(sdf, "columns"):
+        return out
+
+    cols = {str(c) for c in sdf.columns}
+    if "model" in cols:
+        out["summary_df_schema"] = "model_oof_slices"
+        slice_cols = ["c_all", "c_pseudo_trial", "c_complete_5tabs", "c_no_vs_after_63"]
+        for rec in sdf.to_dict(orient="records"):
+            mname = str(rec.get("model"))
+            if mname not in STEP1_MODEL_NAMES:
+                continue
+            row_d = {}
+            for sc in slice_cols:
+                row_d[sc] = _finite_round(rec.get(sc), 6) if sc in cols else None
+            out["models"][mname] = row_d
+    elif "recipe" in cols:
+        out["summary_df_schema"] = "recipe_timing_fallback"
+        for rec in sdf.to_dict(orient="records"):
+            rname = str(rec.get("recipe"))
+            if rname not in ("bio", "moh", "core3", "fork"):
+                continue
+            out["recipe_timing_rows"][rname] = {
+                "fit_cpu_seconds": _finite_round(rec.get("fit_cpu_seconds"), 2),
+                "cv_reps": int(rec["cv_reps"]) if rec.get("cv_reps") is not None and str(rec.get("cv_reps")) != "nan" else None,
+            }
+    else:
+        # Defensive fallback for unexpected schemas: record only whitelisted numeric column means
+        # aggregated across models? Safer: record column-count and nothing from non-whitelisted cols.
+        out["summary_df_schema"] = "unrecognized"
+    return out
+
+
+def compute_fold_stats(T, E, oof_recipes: dict, trial_weights: dict, reg_weights: dict,
+                       n_splits: int = 5, seed: int = 2026) -> dict:
+    """Compute per-fold Harrell C mean and `fold_sd` (ddof=1 across folds) from OOF predictions.
+
+    IMPORTANT semantics:
+      * `oof_recipes` from `run_final_pipeline(seeds=(seed,))` is the 1-repeat OOF vector, i.e. every
+        patient's score came from the model trained WITHOUT that patient's fold (`_fold_plan`).
+      * Fold C is computed on each fold's validation indices `vai` (Harrell C per fold, not pooled).
+      * `oof_blend_trialW` / `oof_blend_regW` are built exactly like `final_pipeline.py`:
+        `sum(w * prank(oof_recipes[k]))` over available components (never tuned on OOF).
+      * Returns ONLY scalar aggregates and fold counts — never OOF/patient arrays.
+    """
+    import numpy as np
+    from novartis.final_pipeline import _fold_plan
+    from novartis.metric import harrell_c
+    from novartis.rankers import prank
+
+    T = np.asarray(T, dtype=float)
+    E = np.asarray(E, dtype=int)
+    preds = {}
+    for k in ("bio", "moh", "core3", "fork"):
+        v = oof_recipes.get(k)
+        if v is not None and len(v) == len(T):
+            preds[k] = np.asarray(v, dtype=float)
+
+    tw_oof = np.zeros(len(T), dtype=float)
+    tw_ok = True
+    for k, w in trial_weights.items():
+        if k in oof_recipes and len(oof_recipes[k]) == len(T):
+            tw_oof = tw_oof + float(w) * prank(np.asarray(oof_recipes[k], dtype=float))
+        else:
+            tw_ok = False
+    if tw_ok and trial_weights:
+        preds["oof_blend_trialW"] = tw_oof
+
+    rw_oof = np.zeros(len(T), dtype=float)
+    rw_ok = True
+    for k, w in reg_weights.items():
+        if k in oof_recipes and len(oof_recipes[k]) == len(T):
+            rw_oof = rw_oof + float(w) * prank(np.asarray(oof_recipes[k], dtype=float))
+        else:
+            rw_ok = False
+    if rw_ok and reg_weights:
+        preds["oof_blend_regW"] = rw_oof
+
+    plan = _fold_plan(T, E, int(n_splits), (int(seed),))
+    out = {}
+    for name in STEP1_MODEL_NAMES:
+        if name not in preds:
+            out[name] = {"available": False, "n_folds_planned": len(plan), "n_folds_ok": 0}
+            continue
+        p = preds[name]
+        fold_cs = []
+        for (_r, _f, _tri, vai) in plan:
+            vai = np.asarray(vai, dtype=np.int64)
+            pv = p[vai]
+            ok = np.isfinite(pv) & np.isfinite(T[vai])
+            if int(ok.sum()) >= 10 and int(E[vai][ok].sum()) >= 2:
+                cv = harrell_c(T[vai][ok], E[vai][ok], pv[ok])
+                if np.isfinite(cv):
+                    fold_cs.append(float(cv))
+        m_all = np.isfinite(p) & np.isfinite(T)
+        c_pooled = None
+        if int(m_all.sum()) >= 10 and int(E[m_all].sum()) >= 2:
+            cp = harrell_c(T[m_all], E[m_all], p[m_all])
+            c_pooled = _finite_round(cp, 6)
+        arr = np.asarray(fold_cs, dtype=float)
+        out[name] = {
+            "available": True,
+            "n_folds_planned": int(len(plan)),
+            "n_folds_ok": int(len(fold_cs)),
+            "fold_c_mean": _finite_round(float(np.mean(arr)), 6) if len(arr) else None,
+            "fold_sd": _finite_round(float(np.std(arr, ddof=1)), 6) if len(arr) >= 2 else None,
+            "fold_c_pooled_oof": c_pooled,
+            "n_scored_oof": int(m_all.sum()),
+            "events_scored_oof": int(E[m_all].sum()),
+        }
+    return out
+
+
+def prior_endday_aggregate_stats(train_b, train_tabs: dict) -> dict:
+    """Aggregate percentages and counts for `ENDDAY` in TRAIN `PriorMED` and `PriorRAD` ONLY.
+
+    Strict privacy / Rule B(5): returns ONLY aggregate row/patient counts and percentages
+    (no individual dates, no `USUBJID`, no min/max dates, no quantiles of individual days).
+    Denominators are stated explicitly in every key name:
+      * `..._pct_of_all_rows` -> share of all rows in that TRAIN table (NaN in numerator is 0),
+      * `..._pct_of_non_missing_rows` -> share among rows where ENDDAY is not NaN,
+      * `..._pct_of_train_patients` -> share of `train` patients (1146 on competition ST2 train).
+    """
+    import numpy as np
+    import pandas as pd
+
+    base_ids = set(train_b["USUBJID"].astype(str).tolist()) if "USUBJID" in train_b.columns else set()
+    n_train_pat = int(len(train_b))
+    result = {
+        "scope": "TRAIN split ONLY (PriorMED.PTMEDENDDAY and PriorRAD.RADIOENDDAY); aggregate counts & percentages only",
+        "train_n_patients": n_train_pat,
+        "tables": {},
+    }
+    for tname, col in (("PriorMED", "PTMEDENDDAY"), ("PriorRAD", "RADIOENDDAY")):
+        df = train_tabs.get(tname)
+        if df is None or len(df) == 0 or col not in getattr(df, "columns", []):
+            result["tables"][tname] = {
+                "day_column": col, "present": False, "n_rows": int(0 if df is None else len(df)),
+            }
+            continue
+        dcol = pd.to_numeric(df[col], errors="coerce")
+        nonmiss = dcol.notna()
+        n_rows = int(len(df))
+        n_nm = int(nonmiss.sum())
+        n_mis = int(n_rows - n_nm)
+
+        def _row_gt_pct(mask_series, denom):
+            return _finite_round(100.0 * float((mask_series & nonmiss).sum()) / denom, 4) if denom > 0 else None
+
+        gt0_rows = (dcol > 0)
+        gt99_rows = (dcol > 99)
+        lt0_rows = (dcol < 0)
+        in0_99_rows = (dcol >= 0) & (dcol <= 99)
+
+        ids = df["USUBJID"].astype(str)
+        if base_ids:
+            in_train = ids.isin(base_ids)
+        else:
+            in_train = pd.Series(True, index=df.index)
+        # Patient-level aggregates restricted to IDs in `train` base (in-memory only):
+        sub_ids = ids[in_train].to_numpy()
+        p_any_row = int(pd.unique(sub_ids).size) if len(sub_ids) else 0
+        p_any_gt0 = int(pd.unique(sub_ids[(gt0_rows & nonmiss).to_numpy()[in_train.to_numpy()] ]).size) if len(sub_ids) else 0
+        p_any_gt99 = int(pd.unique(sub_ids[(gt99_rows & nonmiss).to_numpy()[in_train.to_numpy()] ]).size) if len(sub_ids) else 0
+        p_any_nonmiss = int(pd.unique(sub_ids[nonmiss.to_numpy()[in_train.to_numpy()]]).size) if len(sub_ids) else 0
+
+        result["tables"][tname] = {
+            "present": True,
+            "day_column": col,
+            "n_rows": n_rows,
+            "n_non_missing_rows": n_nm,
+            "n_missing_rows": n_mis,
+            "non_missing_share_pct_of_all_rows": _finite_round(100.0 * n_nm / n_rows, 4) if n_rows else None,
+            "nan_share_pct_of_all_rows": _finite_round(100.0 * n_mis / n_rows, 4) if n_rows else None,
+            "share_gt0_pct_of_all_rows": _row_gt_pct(gt0_rows, n_rows),
+            "share_gt0_pct_of_non_missing_rows": _finite_round(100.0 * float((gt0_rows & nonmiss).sum()) / n_nm, 4) if n_nm > 0 else None,
+            "share_gt99_pct_of_all_rows": _row_gt_pct(gt99_rows, n_rows),
+            "share_gt99_pct_of_non_missing_rows": _finite_round(100.0 * float((gt99_rows & nonmiss).sum()) / n_nm, 4) if n_nm > 0 else None,
+            "share_lt0_pct_of_all_rows": _row_gt_pct(lt0_rows, n_rows),
+            "share_lt0_pct_of_non_missing_rows": _finite_round(100.0 * float((lt0_rows & nonmiss).sum()) / n_nm, 4) if n_nm > 0 else None,
+            "share_in_0_99_pct_of_all_rows": _row_gt_pct(in0_99_rows, n_rows),
+            "share_in_0_99_pct_of_non_missing_rows": _finite_round(100.0 * float((in0_99_rows & nonmiss).sum()) / n_nm, 4) if n_nm > 0 else None,
+            "patients_with_any_row_count": p_any_row,
+            "patients_with_any_row_pct_of_train_patients": _finite_round(100.0 * p_any_row / n_train_pat, 4) if n_train_pat else None,
+            "patients_with_non_missing_endday_count": p_any_nonmiss,
+            "patients_with_non_missing_endday_pct_of_train_patients": _finite_round(100.0 * p_any_nonmiss / n_train_pat, 4) if n_train_pat else None,
+            "patients_with_any_gt0_count": p_any_gt0,
+            "patients_with_any_gt0_pct_of_train_patients": _finite_round(100.0 * p_any_gt0 / n_train_pat, 4) if n_train_pat else None,
+            "patients_with_any_gt99_count": p_any_gt99,
+            "patients_with_any_gt99_pct_of_train_patients": _finite_round(100.0 * p_any_gt99 / n_train_pat, 4) if n_train_pat else None,
+        }
+    return result
+
 
 def _write_json_atomic(out_path: Path, report: dict) -> None:
     text = json.dumps(report, indent=2, sort_keys=True)
@@ -607,6 +834,14 @@ def run_our_pipeline_real(root: Path, workers: int, out_json_path: Path, report_
         "blend_weights_note": "reg_weights are applied to ST2 (registry) domain; all train rows are ST2 so ST2 OOF blend uses reg_weights.",
         "runs": {},
     }
+    try:
+        from novartis.data import load_split as _load_split
+        _tr_b, _tr_t = _load_split(root, "train")
+        out["step1_prior_endday_train"] = prior_endday_aggregate_stats(_tr_b, _tr_t)
+        _write_json_atomic(out_json_path, report_ref)
+        del _tr_b, _tr_t
+    except Exception as exc_pe:
+        out["step1_prior_endday_train"] = {"error_type": type(exc_pe).__name__}
 
     for name, disable_native, mpw, rayt in configs:
         print(f"[bench:our_pipeline] start {name} (mp_workers={mpw}, rayon_threads={rayt}, "
@@ -675,6 +910,10 @@ def run_our_pipeline_real(root: Path, workers: int, out_json_path: Path, report_
                     round(c_blend, 6) if c_blend is not None else None
                 ),
                 "st2_registry_proxy_oof_c_per_recipe": per_recipe_c,
+                "summary_df_aggregate": summarize_summary_df(res),
+                "fold_stats_st2_proxy": compute_fold_stats(
+                    T, E, oof, FIXED_TRIAL_W, reg_w, n_splits=5, seed=2026,
+                ),
             }
             out["runs"][name] = row
             print(f"[bench:our_pipeline] done {name} wall={wall:.1f}s oof_recipes={len(oof)}", flush=True)
@@ -709,6 +948,102 @@ def run_our_pipeline_real(root: Path, workers: int, out_json_path: Path, report_
     return out
 
 
+def run_step1_audit(root: Path, workers: int, out_json_path: Path, report: dict) -> int:
+    """Step 1 aggregate-only audit on ST2 training registry (read-only data root in /tmp).
+
+    Measures:
+      1) TRAIN `PriorMED.PTMEDENDDAY` and `PriorRAD.RADIOENDDAY` aggregate counts/percentages
+         (non-missing, >0, >99, <0, 0..99 shares + patient-level shares) — written to JSON FIRST;
+      2) one `run_final_pipeline` run (seeds=(2026,), n_splits=5, quick=False, fixed V1 weights,
+         Rust spawn pool when `.so` is available) and extracts `summary_df` slices plus fold
+         Harrell C means and `fold_sd` — ONLY aggregate scalars, never OOF/test vectors.
+    Child `spawn` model workers NEVER receive Kaggle credentials (`os.environ` scrubbed before fit).
+    """
+    from novartis.data import load_split
+
+    t_all0 = time.perf_counter()
+    tr_b, tr_tabs = load_split(root, "train")
+    report["train_scope_facts"] = {
+        "train_rows": int(len(tr_b)),
+        "train_studytype_value_counts_as_str_int": {
+            str(int(k)): int(v) for k, v in tr_b["STUDYTYPE"].value_counts().sort_index().items()
+        } if "STUDYTYPE" in tr_b.columns else {},
+        "note": "Competition train is 100% STUDYTYPE==2 (ST2 registry). All C below are ST2 registry proxy, NOT trial C and NOT LB.",
+    }
+    report["step1_prior_endday_train"] = prior_endday_aggregate_stats(tr_b, tr_tabs)
+    del tr_b, tr_tabs
+    _write_json_atomic(out_json_path, report)
+    print("[step1] Saved TRAIN PriorMED/PriorRAD aggregate percentages to JSON.", flush=True)
+
+    # Scrub any Kaggle credentials from parent env BEFORE model pool spawns child workers.
+    for _k in ("KAGGLEBREAST", "DAY99_KAGGLE_SECRET", "KAGGLE_API_TOKEN", "KAGGLE_KEY",
+               "KAGGLE_USERNAME", "KAGGLE_CONFIG_DIR", "KAGGLEHUB_CACHE"):
+        os.environ.pop(_k, None)
+    os.environ["NBC_THREADS"] = "1"
+    os.environ["NBC_MP_WORKERS"] = str(int(workers))
+    os.environ.pop("NBC_DISABLE_NATIVE", None)
+
+    tmp_o = Path(tempfile.mkdtemp(prefix="nbc_step1_out_", dir=str(Path(out_json_path).parent)))
+    os.chmod(tmp_o, 0o700)
+    from novartis.final_pipeline import run_final_pipeline
+    buf, buf_err = io.StringIO(), io.StringIO()
+    t0 = time.perf_counter()
+    try:
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf_err):
+            res = run_final_pipeline(
+                data_root=str(root),
+                out_dir=tmp_o,
+                seeds=(2026,),
+                n_splits=5,
+                quick=False,
+                run_cv=True,
+                save_summary_csv=False,
+                trial_weights=dict(FIXED_TRIAL_W),
+                reg_weights=dict(FIXED_REG_W),
+                mp_workers=int(workers),
+                rayon_threads=1,
+            )
+        wall = time.perf_counter() - t0
+        buf.close()
+        buf_err.close()
+
+        # Extract scalars immediately and delete references to OOF arrays & vectors.
+        report["step1_pipeline"] = {
+            "wall_s": round(wall, 3),
+            "used_fallback": bool(res.get("used_fallback", False)),
+            "seeds": [2026],
+            "n_splits": 5,
+            "quick": False,
+            "fixed_trial_weights": dict(FIXED_TRIAL_W),
+            "fixed_reg_weights": dict(FIXED_REG_W),
+            "fold_sd_definition": "std(ddof=1) of per-fold Harrell C across the 5 validation folds of seed 2026 (folds scored with that fold's own OOF predictions on vai)",
+            "summary_df_aggregate": summarize_summary_df(res),
+            "fold_stats_st2_proxy": compute_fold_stats(
+                res.get("T"), res.get("E"), res.get("oof_recipes") or {},
+                FIXED_TRIAL_W, FIXED_REG_W, n_splits=5, seed=2026,
+            ),
+            "pipeline_internal_c_crosscheck_note": "fold_c_pooled_oof is Harrell C over all OOF patients pooled; fold_c_mean averages 5 fold C values (within-fold pairs only).",
+        }
+        # Remove vector-bearing keys from `res` reference frame promptly (they are in RAM only anyway).
+        res = {"summary_df": None, "used_fallback": None}
+        report["completed_step1_audit"] = True
+        report["total_step1_wall_s"] = round(time.perf_counter() - t_all0, 2)
+        _write_json_atomic(out_json_path, report)
+        print(f"[step1] Pipeline step finished in {wall:.1f}s; aggregate JSON saved.", flush=True)
+        return 0
+    except Exception as exc:
+        buf.close()
+        buf_err.close()
+        report["step1_pipeline"] = {"wall_s": round(time.perf_counter() - t0, 3),
+                                    "pipeline_error_type": type(exc).__name__}
+        report["completed_step1_audit"] = False
+        _write_json_atomic(out_json_path, report)
+        print(f"[step1] Pipeline raised {type(exc).__name__} (message suppressed for privacy); PriorMED/RAD aggregates preserved.", flush=True)
+        return 2
+    finally:
+        shutil.rmtree(tmp_o, ignore_errors=True)
+
+
 def main() -> int:
     os.umask(0o077)
     warnings.filterwarnings("ignore")
@@ -716,7 +1051,75 @@ def main() -> int:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--workers", type=int, default=None)
     ap.add_argument("--skip-our-pipeline", action="store_true")
+    ap.add_argument("--step1-only", action="store_true",
+                    help="Run ONLY Step 1 (TRAIN PriorMED/PriorRAD ENDDAY %s + 1-seed OOF summary_df & fold C / fold_sd).")
+    ap.add_argument("--local-synthetic-smoke", action="store_true",
+                    help="LOCAL TEST ONLY (invented synthetic data in /tmp, ZERO Kaggle calls or secrets used).")
     args = ap.parse_args()
+
+    if args.local_synthetic_smoke:
+        # Pure local test on invented synthetic data — never reads KAGGLEBREAST and never calls Kaggle.
+        tmp_root = Path(tempfile.mkdtemp(prefix="nbc_synth_smoke_"))
+        os.chmod(tmp_root, 0o700)
+        try:
+            sys.path.insert(0, str(SRC_DIR))
+            from novartis.synthetic import generate_competition
+            data_root = Path(generate_competition(tmp_root / "comp", n_train=180, n_test_reg=30, n_test_trial=20,
+                                                seed=777, placeholder=False))
+            report = {
+                "benchmark_type": "step1_LOCAL_SYNTHETIC_SMOKE_not_real_competition_data",
+                "completed_blocks": [],
+            }
+            for _k in ("KAGGLEBREAST", "DAY99_KAGGLE_SECRET"):
+                os.environ.pop(_k, None)
+            w = max(1, min(int(args.workers) if args.workers else 2, 2))
+            rc = run_step1_audit(data_root, w, args.out, report)
+            return rc
+        finally:
+            shutil.rmtree(tmp_root, ignore_errors=True)
+
+    if args.step1_only:
+        os.umask(0o077)
+        tmp_root = Path(tempfile.mkdtemp(prefix="nbc_step1_audit_"))
+        os.chmod(tmp_root, 0o700)
+        hw = _hw_info()
+        workers = int(args.workers) if args.workers else max(1, min(4, int(hw["nproc_sched_getaffinity"])))
+        report = {
+            "benchmark_type": "step1_aggregate_audit_st2_registry_proxy",
+            "honesty_notes": {
+                "metric_scope": "train.csv is ST2 registry (STUDYTYPE==2). Harrell C values are ST2 registry proxy — NOT trial C(ST1), NOT competition metric 0.5*C(ST1)+0.5*C(ST2), NOT LB.",
+                "fixed_weights": "Weights FIXED_TRIAL_W / FIXED_REG_W are fixed a priori and never tuned on OOF.",
+                "endday_scope": "Only TRAIN PriorMED.PTMEDENDDAY and PriorRAD.RADIOENDDAY aggregate shares/counts measured (no test, no rows, no IDs).",
+            },
+            "privacy": {
+                "umask_octal": oct(0o077),
+                "tmp_dir_mode_octal": oct(os.stat(tmp_root).st_mode & 0o777),
+            },
+            "hardware_and_versions": hw,
+            "step1_workers": workers,
+            "completed_blocks": [],
+        }
+        try:
+            data_root = fetch_competition_readonly(tmp_root)
+            if data_root is None:
+                report["skipped_reason"] = "no_kaggle_secret"
+                _write_json_atomic(args.out, report)
+                return 3
+            report["completed_blocks"].append("readonly_download")
+            _write_json_atomic(args.out, report)
+            return run_step1_audit(data_root, workers, args.out, report)
+        except Exception as exc:
+            report["fatal_step1_error_type"] = type(exc).__name__
+            try:
+                _write_json_atomic(args.out, report)
+            except Exception:
+                pass
+            print(f"[step1] Fatal error type {type(exc).__name__} (details suppressed for privacy).", flush=True)
+            return 2
+        finally:
+            for _k in ("KAGGLEBREAST", "DAY99_KAGGLE_SECRET"):
+                os.environ.pop(_k, None)
+            shutil.rmtree(tmp_root, ignore_errors=True)
 
     hw = _hw_info()
     n_aff = int(hw["nproc_sched_getaffinity"])

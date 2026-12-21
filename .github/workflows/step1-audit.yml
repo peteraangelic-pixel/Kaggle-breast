@@ -1,0 +1,96 @@
+name: step1-audit
+
+# Strictly branch-scoped to arena/926955cb-kaggle-breast.
+# READ-ONLY download of competition data into a private 0700 temp dir on the GitHub runner.
+# NEVER writes patient rows, USUBJID, OOF vectors or submission.csv to the repo or Check Runs.
+# Only aggregate percentages/counts (PriorMED/PriorRAD ENDDAY in train) and aggregate
+# Harrell C / fold_sd / summary_df scalars (ST2 registry proxy) are published via Check Runs.
+on:
+  push:
+    branches: [arena/926955cb-kaggle-breast]
+    paths:
+      - 'benchmarks/real_data_bench.py'
+      - '.github/workflows/step1-audit.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  checks: write
+
+concurrency:
+  group: step1-audit-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  step1-audit:
+    if: github.ref == 'refs/heads/arena/926955cb-kaggle-breast'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      RAYON_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Rust toolchain (no target-cpu=native -> portable glibc)
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+          echo "nproc=$(nproc)"
+
+      - name: Python deps (installed without Kaggle secret in env)
+        run: |
+          python -m pip install --disable-pip-version-check --upgrade pip
+          python -m pip install --disable-pip-version-check \
+            numpy pandas scipy scikit-learn xgboost catboost threadpoolctl nbformat kaggle kagglehub
+
+      - name: Build our Rust .so
+        run: |
+          set -euo pipefail
+          if [ -f rust/novartis_rs/Cargo.lock ]; then
+            cargo build --release --locked --manifest-path rust/novartis_rs/Cargo.toml
+          else
+            cargo build --release --manifest-path rust/novartis_rs/Cargo.toml
+          fi
+          test -f rust/novartis_rs/target/release/libnovartis_rs.so
+
+      - name: Ensure no compiled binaries or data files are tracked in git
+        run: |
+          set -euo pipefail
+          tracked=$(git ls-files -- '*.so' '*.o' '*.d' '*target/*' '*.csv' | cat)
+          if [ -n "$tracked" ]; then
+            echo "ERROR: forbidden artifacts tracked in git" >&2
+            exit 1
+          fi
+
+      - name: Run Step 1 aggregate audit (branch-gated, read-only Kaggle data, umask 077)
+        shell: bash
+        env:
+          NBC_RUST_LIB: ${{ github.workspace }}/rust/novartis_rs/target/release/libnovartis_rs.so
+          KAGGLEBREAST: ${{ secrets.KAGGLEBREAST }}
+          DAY99_KAGGLE_SECRET: ${{ secrets.KAGGLEBREAST }}
+        run: |
+          set -eo pipefail
+          timeout 35m python benchmarks/real_data_bench.py --step1-only --workers 4 \
+            --out "$RUNNER_TEMP/step1_audit.json"
+
+      - name: Publish ONLY aggregate Step 1 JSON via Check Run
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f "$RUNNER_TEMP/step1_audit.json" ]; then
+            python3 scripts/ci_post_summary.py --label step1-audit --file "$RUNNER_TEMP/step1_audit.json"
+          else
+            echo "ERROR: step1_audit.json was not produced" >&2
+            exit 1
+          fi
