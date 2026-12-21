@@ -1,0 +1,392 @@
+{
+  "benchmark_type": "step3_st2_measurement_coverage_sensitivity",
+  "completed_blocks": [
+    "readonly_download",
+    "parent_env_kaggle_cleaned"
+  ],
+  "completed_step3_sensitivity": true,
+  "hardware_and_versions": {
+    "catboost": "1.2.10",
+    "cpu_count_os_cpu_count": 4,
+    "cpu_model_name": "AMD EPYC 9V74 80-Core Processor",
+    "nproc_sched_getaffinity": 4,
+    "numpy": "2.4.6",
+    "platform": "Linux-6.8.0-1077-azure-x86_64-with-glibc2.35",
+    "python": "3.11.18",
+    "scipy": "1.17.1",
+    "sklearn": "1.9.1",
+    "xgboost": "3.2.0"
+  },
+  "mask_safety_verification": {
+    "fold0_val_only_mask_matches_global_sliced_rows": true,
+    "training_fit_views_unchanged": "always V_orig.iloc[tri] (never scenario views)",
+    "verified_on_n_val_rows": 230
+  },
+  "privacy": {
+    "tmp_dir_mode_octal": "0o700",
+    "umask_octal": "0o77"
+  },
+  "scenario_table_counts": {
+    "qs_rows_before": 2671,
+    "qs_rows_removed_in_global_no_qs_table": 2671,
+    "vs_late_63_99_rows_removed_in_global_table": 977,
+    "vs_rows_before": 4632
+  },
+  "step3_design": {
+    "blend_weights_fixed_not_tuned": {
+      "note": "oof_blend_trialW and oof_blend_regW are evaluated on ST2 registry labels (all train patients are ST2) \u2014 domain label is blend formula only, NOT trial performance.",
+      "regW_V1": {
+        "bio": 0.35,
+        "core3": 0.25,
+        "fork": 0.4
+      },
+      "trialW_V1": {
+        "bio": 0.45,
+        "core3": 0.35,
+        "moh": 0.2
+      }
+    },
+    "n_plan_items": 5,
+    "n_splits_planned": 5,
+    "quick": false,
+    "scenarios_description": {
+      "base": "Original ST2 train views (unmodified features); fit on `tri`, predict `vai`.",
+      "no_QS_and_no_late_VS_on_val": "Both masks applied on `vai` simultaneously (`tri` fit views stay original).",
+      "no_QS_on_val": "QS1 & QS2 measurement rows with QSDAY <= 99 removed from tables ONLY for fold-validation patients `vai` (features recomputed for all patients, models fit ONLY on original `V_orig.iloc[tri]`).",
+      "no_late_VS_on_val": "VS rows with 63 < VSTESTDAY <= 99 removed ONLY for fold-validation patients `vai` (same window as `no_vs_after_63` slice); `tri` fit views stay original."
+    },
+    "seed": 2026,
+    "train_events": 606,
+    "train_rows": 1146,
+    "train_studytype_counts": {
+      "2": 1146
+    }
+  },
+  "step3_interpretation_caveat": "Measurement-coverage sensitivity on ST2 registry (train.csv is 100% STUDYTYPE==2, 1146 patients). Scenarios remove measurement table rows (QS1/QS2 QSDAY<=99 or VS 63<VSTESTDAY<=99) ONLY for `vai` patients' input features and evaluate Harrell C on ALL those `vai` patients (models always fit on unmasked `V_orig.iloc[tri]`). This is NOT the `summary_df` slice `no_vs_after_63` (which filters patients by late-VS presence without masking inputs). Masking QS1/QS2 (QSDAY<=99) or late VS (63<VSTESTDAY<=99) ONLY on fold-validation patients and measuring Harrell C on those validation patients shows how ST2 registry OOF ranking responds to measurement absence. It is NOT C(ST1) on clinical-trial patients, NOT competition score 0.5*C(ST1)+0.5*C(ST2) and NOT public/private leaderboard. Fixed weights never tuned on OOF.",
+  "step3_st2_sensitivity": {
+    "compute_wall_s": 42.6,
+    "deltas_vs_base": {
+      "no_QS_and_no_late_VS_on_val": {
+        "bio": {
+          "delta_fold_c_mean_vs_base": -5.4e-05,
+          "delta_fold_c_pooled_oof_vs_base": 0.000391
+        },
+        "core3": {
+          "delta_fold_c_mean_vs_base": 0.003313,
+          "delta_fold_c_pooled_oof_vs_base": 0.003327
+        },
+        "fork": {
+          "delta_fold_c_mean_vs_base": 0.005184,
+          "delta_fold_c_pooled_oof_vs_base": 0.005587
+        },
+        "moh": {
+          "delta_fold_c_mean_vs_base": -0.002466,
+          "delta_fold_c_pooled_oof_vs_base": -0.002084
+        },
+        "oof_blend_regW": {
+          "delta_fold_c_mean_vs_base": 0.002585,
+          "delta_fold_c_pooled_oof_vs_base": 0.003604
+        },
+        "oof_blend_trialW": {
+          "delta_fold_c_mean_vs_base": 0.002069,
+          "delta_fold_c_pooled_oof_vs_base": 0.002075
+        }
+      },
+      "no_QS_on_val": {
+        "bio": {
+          "delta_fold_c_mean_vs_base": -0.001271,
+          "delta_fold_c_pooled_oof_vs_base": -0.001196
+        },
+        "core3": {
+          "delta_fold_c_mean_vs_base": -6.2e-05,
+          "delta_fold_c_pooled_oof_vs_base": -0.000155
+        },
+        "fork": {
+          "delta_fold_c_mean_vs_base": 0.003386,
+          "delta_fold_c_pooled_oof_vs_base": 0.003377
+        },
+        "moh": {
+          "delta_fold_c_mean_vs_base": -0.00311,
+          "delta_fold_c_pooled_oof_vs_base": -0.003033
+        },
+        "oof_blend_regW": {
+          "delta_fold_c_mean_vs_base": 0.001375,
+          "delta_fold_c_pooled_oof_vs_base": 0.001556
+        },
+        "oof_blend_trialW": {
+          "delta_fold_c_mean_vs_base": 9e-05,
+          "delta_fold_c_pooled_oof_vs_base": -0.000567
+        }
+      },
+      "no_late_VS_on_val": {
+        "bio": {
+          "delta_fold_c_mean_vs_base": 0.00226,
+          "delta_fold_c_pooled_oof_vs_base": 0.002344
+        },
+        "core3": {
+          "delta_fold_c_mean_vs_base": 0.002185,
+          "delta_fold_c_pooled_oof_vs_base": 0.002291
+        },
+        "fork": {
+          "delta_fold_c_mean_vs_base": 0.002442,
+          "delta_fold_c_pooled_oof_vs_base": 0.002646
+        },
+        "moh": {
+          "delta_fold_c_mean_vs_base": 0.000732,
+          "delta_fold_c_pooled_oof_vs_base": 0.000738
+        },
+        "oof_blend_regW": {
+          "delta_fold_c_mean_vs_base": 0.002129,
+          "delta_fold_c_pooled_oof_vs_base": 0.0024
+        },
+        "oof_blend_trialW": {
+          "delta_fold_c_mean_vs_base": 0.003039,
+          "delta_fold_c_pooled_oof_vs_base": 0.002216
+        }
+      }
+    },
+    "folds_ok_per_recipe_by_scenario": {
+      "base": {
+        "bio": 5,
+        "core3": 5,
+        "fork": 5,
+        "moh": 5
+      },
+      "no_QS_and_no_late_VS_on_val": {
+        "bio": 5,
+        "core3": 5,
+        "fork": 5,
+        "moh": 5
+      },
+      "no_QS_on_val": {
+        "bio": 5,
+        "core3": 5,
+        "fork": 5,
+        "moh": 5
+      },
+      "no_late_VS_on_val": {
+        "bio": 5,
+        "core3": 5,
+        "fork": 5,
+        "moh": 5
+      }
+    },
+    "n_tasks": 20,
+    "scenarios": {
+      "base": {
+        "bio": {
+          "fold_c_mean": 0.652792,
+          "fold_c_pooled_oof": 0.650946,
+          "fold_sd": 0.02116,
+          "n_folds_ok": 5,
+          "n_folds_planned": 5,
+          "n_scored_patients_oof": 1146
+        },
+        "core3": {
+          "fold_c_mean": 0.628776,
+          "fold_c_pooled_oof": 0.62757,
+          "fold_sd": 0.015433,
+          "n_folds_ok": 5,
+          "n_folds_planned": 5,
+          "n_scored_patients_oof": 1146
+        },
+        "fork": {
+          "fold_c_mean": 0.63205,
+          "fold_c_pooled_oof": 0.630662,
+          "fold_sd": 0.014572,
+          "n_folds_ok": 5,
+          "n_folds_planned": 5,
+          "n_scored_patients_oof": 1146
+        },
+        "moh": {
+          "fold_c_mean": 0.645185,
+          "fold_c_pooled_oof": 0.643344,
+          "fold_sd": 0.019978,
+          "n_folds_ok": 5,
+          "n_folds_planned": 5,
+          "n_scored_patients_oof": 1146
+        },
+        "oof_blend_regW": {
+          "fold_c_mean": 0.641855,
+          "fold_c_pooled_oof": 0.6399,
+          "fold_sd": 0.013866,
+          "n_folds_ok": 5,
+          "n_folds_planned": 5,
+          "n_scored_patients_oof": 1146
+        },
+        "oof_blend_trialW": {
+          "fold_c_mean": 0.646352,
+          "fold_c_pooled_oof": 0.645018,
+          "fold_sd": 0.014934,
+          "n_folds_ok": 5,
+          "n_folds_planned": 5,
+          "n_scored_patients_oof": 1146
+        }
+      },
+      "no_QS_and_no_late_VS_on_val": {
+        "bio": {
+          "fold_c_mean": 0.652738,
+          "fold_c_pooled_oof": 0.651337,
+          "fold_sd": 0.017094,
+          "n_folds_ok": 5,
+          "n_folds_planned": 5,
+          "n_scored_patients_oof": 1146
+        },
+        "core3": {
+          "fold_c_mean": 0.632089,
+          "fold_c_pooled_oof": 0.630897,
+          "fold_sd": 0.013987,
+          "n_folds_ok": 5,
+          "n_folds_planned": 5,
+          "n_scored_patients_oof": 1146
+        },
+        "fork": {
+          "fold_c_mean": 0.637234,
+          "fold_c_pooled_oof": 0.636249,
+          "fold_sd": 0.014399,
+          "n_folds_ok": 5,
+          "n_folds_planned": 5,
+          "n_scored_patients_oof": 1146
+        },
+        "moh": {
+          "fold_c_mean": 0.642719,
+          "fold_c_pooled_oof": 0.64126,
+          "fold_sd": 0.017535,
+          "n_folds_ok": 5,
+          "n_folds_planned": 5,
+          "n_scored_patients_oof": 1146
+        },
+        "oof_blend_regW": {
+          "fold_c_mean": 0.64444,
+          "fold_c_pooled_oof": 0.643504,
+          "fold_sd": 0.012063,
+          "n_folds_ok": 5,
+          "n_folds_planned": 5,
+          "n_scored_patients_oof": 1146
+        },
+        "oof_blend_trialW": {
+          "fold_c_mean": 0.648421,
+          "fold_c_pooled_oof": 0.647093,
+          "fold_sd": 0.013325,
+          "n_folds_ok": 5,
+          "n_folds_planned": 5,
+          "n_scored_patients_oof": 1146
+        }
+      },
+      "no_QS_on_val": {
+        "bio": {
+          "fold_c_mean": 0.651521,
+          "fold_c_pooled_oof": 0.64975,
+          "fold_sd": 0.017609,
+          "n_folds_ok": 5,
+          "n_folds_planned": 5,
+          "n_scored_patients_oof": 1146
+        },
+        "core3": {
+          "fold_c_mean": 0.628714,
+          "fold_c_pooled_oof": 0.627415,
+          "fold_sd": 0.014935,
+          "n_folds_ok": 5,
+          "n_folds_planned": 5,
+          "n_scored_patients_oof": 1146
+        },
+        "fork": {
+          "fold_c_mean": 0.635436,
+          "fold_c_pooled_oof": 0.634039,
+          "fold_sd": 0.014378,
+          "n_folds_ok": 5,
+          "n_folds_planned": 5,
+          "n_scored_patients_oof": 1146
+        },
+        "moh": {
+          "fold_c_mean": 0.642075,
+          "fold_c_pooled_oof": 0.640311,
+          "fold_sd": 0.018456,
+          "n_folds_ok": 5,
+          "n_folds_planned": 5,
+          "n_scored_patients_oof": 1146
+        },
+        "oof_blend_regW": {
+          "fold_c_mean": 0.64323,
+          "fold_c_pooled_oof": 0.641456,
+          "fold_sd": 0.01122,
+          "n_folds_ok": 5,
+          "n_folds_planned": 5,
+          "n_scored_patients_oof": 1146
+        },
+        "oof_blend_trialW": {
+          "fold_c_mean": 0.646442,
+          "fold_c_pooled_oof": 0.644451,
+          "fold_sd": 0.012583,
+          "n_folds_ok": 5,
+          "n_folds_planned": 5,
+          "n_scored_patients_oof": 1146
+        }
+      },
+      "no_late_VS_on_val": {
+        "bio": {
+          "fold_c_mean": 0.655052,
+          "fold_c_pooled_oof": 0.65329,
+          "fold_sd": 0.020625,
+          "n_folds_ok": 5,
+          "n_folds_planned": 5,
+          "n_scored_patients_oof": 1146
+        },
+        "core3": {
+          "fold_c_mean": 0.630961,
+          "fold_c_pooled_oof": 0.629861,
+          "fold_sd": 0.014484,
+          "n_folds_ok": 5,
+          "n_folds_planned": 5,
+          "n_scored_patients_oof": 1146
+        },
+        "fork": {
+          "fold_c_mean": 0.634492,
+          "fold_c_pooled_oof": 0.633308,
+          "fold_sd": 0.014527,
+          "n_folds_ok": 5,
+          "n_folds_planned": 5,
+          "n_scored_patients_oof": 1146
+        },
+        "moh": {
+          "fold_c_mean": 0.645917,
+          "fold_c_pooled_oof": 0.644082,
+          "fold_sd": 0.019899,
+          "n_folds_ok": 5,
+          "n_folds_planned": 5,
+          "n_scored_patients_oof": 1146
+        },
+        "oof_blend_regW": {
+          "fold_c_mean": 0.643984,
+          "fold_c_pooled_oof": 0.6423,
+          "fold_sd": 0.014173,
+          "n_folds_ok": 5,
+          "n_folds_planned": 5,
+          "n_scored_patients_oof": 1146
+        },
+        "oof_blend_trialW": {
+          "fold_c_mean": 0.649391,
+          "fold_c_pooled_oof": 0.647234,
+          "fold_sd": 0.015825,
+          "n_folds_ok": 5,
+          "n_folds_planned": 5,
+          "n_scored_patients_oof": 1146
+        }
+      }
+    },
+    "tasks_with_errors": 0
+  },
+  "total_step3_wall_s": 46.43,
+  "train_measurement_coverage_aggregate": {
+    "n_patients_with_QS_QSDAY_le_99": 890,
+    "n_patients_with_VS_63_to_99": 814,
+    "n_st1_patients": 0,
+    "n_st2_patients": 1146,
+    "n_train_patients": 1146,
+    "pct_patients_with_QS_QSDAY_le_99": 77.661,
+    "pct_patients_with_VS_63_to_99": 71.03,
+    "qs_rows_QSDAY_le_99_share_pct_of_QS_rows": 100.0,
+    "vs_rows_63_to_99_share_pct_of_VS_rows": 21.092
+  },
+  "workers": 4
+}
