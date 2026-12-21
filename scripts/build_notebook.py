@@ -337,54 +337,63 @@ for _t in TABLES:
 
 # Variant 1: balanced hybrid (public trial evidence + pure biological compact recipes).
 # Variant 2: trial blend with ZERO AE/CTC/CM/MH count sums (only `bio` and `moh` count-free sets).
-if int(BLEND_VARIANT) == 2:
+OUT_DIR = Path(OUT_DIR)
+OUT_DIR.mkdir(parents=True, exist_ok=True)
+BLEND_VARIANT_NUM = int(str(BLEND_VARIANT).strip().upper().lstrip("V"))
+if BLEND_VARIANT_NUM == 2:
     TRIAL_WEIGHTS = {"bio": 0.65, "moh": 0.35}
     REGISTRY_WEIGHTS = {"fork": 0.50, "bio": 0.50}
 else:
     TRIAL_WEIGHTS = {"bio": 0.45, "core3": 0.35, "moh": 0.20}
     REGISTRY_WEIGHTS = {"fork": 0.40, "bio": 0.35, "core3": 0.25}
 
-# Immediate valid fallback file before fitting any ensemble model.
-_ss = pd.read_csv(Path(data_root) / "sample_submission.csv", dtype={ID: str})
-_ss[ID] = _ss[ID].astype(str)
-pd.DataFrame({ID: _ss[ID].values, "prediction": np.full(len(_ss), 0.5, dtype=float)}).to_csv(
+EXPECTED_BLEND_KEYS = tuple(sorted(
+    {k for k, w in TRIAL_WEIGHTS.items() if float(w) > 0}
+    | {k for k, w in REGISTRY_WEIGHTS.items() if float(w) > 0}
+))
+assert EXPECTED_BLEND_KEYS in (("bio", "core3", "fork", "moh"), ("bio", "fork", "moh")), (
+    f"Unexpected blend recipes for BLEND_VARIANT={BLEND_VARIANT}: {EXPECTED_BLEND_KEYS}"
+)
+
+# Immediate format-only fallback file written ONCE at the very start (never re-adopted on failure).
+# `test.csv` IDs are the source of truth because Kaggle replaces test.csv for hidden scoring.
+_te_ids_init = pd.read_csv(Path(data_root) / "test.csv", usecols=[ID], dtype={ID: str})[ID].astype(str).values
+_ss_path_init = Path(data_root) / "sample_submission.csv"
+if _ss_path_init.is_file():
+    _ss_init = pd.read_csv(_ss_path_init, dtype={ID: str})
+    if ID in _ss_init.columns:
+        _ss_ids_init = _ss_init[ID].astype(str).values
+        if len(_ss_ids_init) == len(_te_ids_init) and set(_ss_ids_init) == set(_te_ids_init):
+            _te_ids_init = _ss_ids_init
+pd.DataFrame({ID: _te_ids_init, "prediction": np.full(len(_te_ids_init), 0.5, dtype=float)}).to_csv(
     OUT_DIR / "submission.csv", index=False
 )
-print(f"Immediate fallback written to {OUT_DIR / 'submission.csv'} ({len(_ss)} rows).")
+print(f"Initial format-only file written ({len(_te_ids_init)} rows); running strict pipeline (fail loud).")
 
 t_run0 = time.perf_counter()
-try:
-    results = run_final_pipeline(
-        data_root=str(data_root),
-        out_dir=OUT_DIR,
-        seeds=tuple(int(s) for s in SEEDS),
-        n_splits=int(N_SPLITS),
-        quick=bool(QUICK),
-        run_cv=bool(RUN_CV),
-        save_summary_csv=False,          # keep /kaggle/working clean: only submission.csv
-        trial_weights=dict(TRIAL_WEIGHTS),
-        reg_weights=dict(REGISTRY_WEIGHTS),
-        mp_workers=int(MP_WORKERS),
-        rayon_threads=int(N_THREADS),
-    )
-    print(f"Pipeline finished cleanly in {time.perf_counter() - t_run0:.1f}s.")
-except Exception as exc:
-    print("UNEXPECTED pipeline error — keeping safe fallback submission.csv if valid.")
-    traceback.print_exc(limit=6)
-    # Keep any already-saved checkpoint (baseline ridge-Cox or constant 0.5). If broken, write constant 0.5.
-    _ok = False
-    try:
-        _sub = pd.read_csv(OUT_DIR / "submission.csv", dtype={ID: str})
-        assert list(_sub.columns) == [ID, "prediction"] and len(_sub) == len(_ss)
-        assert np.isfinite(_sub["prediction"].to_numpy(dtype=float)).all()
-        _ok = True
-    except Exception:
-        _ok = False
-    if not _ok:
-        pd.DataFrame({ID: _ss[ID].values, "prediction": np.full(len(_ss), 0.5, dtype=float)}).to_csv(
-            OUT_DIR / "submission.csv", index=False
-        )
-        print("Rewrote constant 0.5 fallback submission.csv.")
+# Deliberately NO swallowing try/except here: a real training error must fail the notebook run.
+results = run_final_pipeline(
+    data_root=str(data_root),
+    out_dir=OUT_DIR,
+    seeds=tuple(int(s) for s in SEEDS),
+    n_splits=int(N_SPLITS),
+    quick=bool(QUICK),
+    run_cv=bool(RUN_CV),
+    save_summary_csv=False,          # keep /kaggle/working clean: only submission.csv
+    trial_weights=dict(TRIAL_WEIGHTS),
+    reg_weights=dict(REGISTRY_WEIGHTS),
+    mp_workers=int(MP_WORKERS),
+    rayon_threads=int(N_THREADS),
+)
+used_fallback = bool(results.get("used_fallback", True)) if isinstance(results, dict) else True
+assert used_fallback == False, "run_final_pipeline reported used_fallback=True — refusing silent fallback!"
+
+_test_parts = (results.get("test_blend_parts") or {}) if isinstance(results, dict) else {}
+_missing_recipes = [k for k in EXPECTED_BLEND_KEYS if k not in _test_parts]
+assert not _missing_recipes, (
+    f"Expected blend recipes missing from test_blend_parts: {_missing_recipes} (have {sorted(_test_parts)})"
+)
+print(f"Pipeline finished cleanly in {time.perf_counter() - t_run0:.1f}s with recipes {list(EXPECTED_BLEND_KEYS)}.")
 '''
     compile(RUN_CELL, "<run_cell>", "exec")
     cells.append(nbf.v4.new_code_cell(RUN_CELL))
@@ -398,16 +407,24 @@ except Exception as exc:
 
     VERIFY_CELL = '''from __future__ import annotations
 
-sample_sub_check = pd.read_csv(Path(data_root) / "sample_submission.csv", dtype={ID: str})
-sample_sub_check[ID] = sample_sub_check[ID].astype(str)
+# ID truth is test.csv (Kaggle replaces it with hidden patients at scoring time).
+_te_ids_v = pd.read_csv(Path(data_root) / "test.csv", usecols=[ID], dtype={ID: str})[ID].astype(str).values
+_te_ids_order = list(_te_ids_v)
+sample_sub_check = None
+_ss_path_v = Path(data_root) / "sample_submission.csv"
+if _ss_path_v.is_file():
+    sample_sub_check = pd.read_csv(_ss_path_v, dtype={ID: str})
+    if ID in sample_sub_check.columns:
+        _ss_v = sample_sub_check[ID].astype(str).values
+        if len(_ss_v) == len(_te_ids_v) and set(_ss_v) == set(_te_ids_v):
+            _te_ids_order = list(_ss_v)
 
 sub_final = pd.read_csv(OUT_DIR / "submission.csv", dtype={ID: str})
 assert list(sub_final.columns) == [ID, "prediction"], f"Wrong columns: {list(sub_final.columns)}"
-assert len(sub_final) == len(sample_sub_check), f"Wrong length: {len(sub_final)} vs {len(sample_sub_check)}"
+assert len(sub_final) == len(_te_ids_v), f"Wrong length vs test.csv: {len(sub_final)} vs {len(_te_ids_v)}"
 assert sub_final[ID].is_unique, "Duplicate IDs"
-# Align exact order to sample_submission.csv and verify identical ID set.
-assert set(sub_final[ID].values) == set(sample_sub_check[ID].values), "ID set mismatch with sample_submission"
-sub_final = sub_final.set_index(ID).loc[sample_sub_check[ID].values].reset_index()
+assert set(sub_final[ID].values) == set(_te_ids_v), "ID set mismatch with test.csv"
+sub_final = sub_final.set_index(ID).loc[_te_ids_order].reset_index()
 sub_final.to_csv(OUT_DIR / "submission.csv", index=False)
 
 _pred_vals = sub_final["prediction"].to_numpy(dtype=float)

@@ -1,0 +1,99 @@
+name: step3-sensitivity
+
+# Strictly branch-scoped to arena/926955cb-kaggle-breast.
+# Codex `sensitivity.py`-style measurement-coverage sensitivity on REAL competition TRAIN (ST2 registry):
+# identical `_fold_plan(T, E, 5, (2026,))` folds and quick=False recipes as the ST2 baseline;
+# models are ALWAYS fit on ORIGINAL unmasked training-fold views (`tri`);
+# measurement masks (`QS1`/`QS2` QSDAY<=99 and/or `VS` 63<VSTESTDAY<=99) are applied ONLY when predicting
+# on fold-validation indices `vai`.
+# Published via Check Run: ONLY aggregate fold-C means, fold_sd (ddof=1) and pooled C + counts/deltas.
+# NEVER patient rows, USUBJID, OOF vectors or submission.csv (Rule B(5)). Zero submissions to Kaggle.
+on:
+  push:
+    branches: [arena/926955cb-kaggle-breast]
+    paths:
+      - 'scripts/step3_sensitivity.py'
+      - '.github/workflows/step3-sensitivity.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  checks: write
+
+concurrency:
+  group: step3-sensitivity-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  step3-sensitivity:
+    if: github.ref == 'refs/heads/arena/926955cb-kaggle-breast'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      RAYON_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Rust toolchain (no target-cpu=native -> portable glibc)
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+          echo "nproc=$(nproc)"
+
+      - name: Python deps (installed without Kaggle secret in env)
+        run: |
+          python -m pip install --disable-pip-version-check --upgrade pip
+          python -m pip install --disable-pip-version-check \
+            numpy pandas scipy scikit-learn xgboost catboost threadpoolctl nbformat kaggle kagglehub
+
+      - name: Build our Rust .so
+        run: |
+          set -euo pipefail
+          if [ -f rust/novartis_rs/Cargo.lock ]; then
+            cargo build --release --locked --manifest-path rust/novartis_rs/Cargo.toml
+          else
+            cargo build --release --manifest-path rust/novartis_rs/Cargo.toml
+          fi
+          test -f rust/novartis_rs/target/release/libnovartis_rs.so
+
+      - name: Ensure no compiled binaries or CSV data files are tracked in git
+        run: |
+          set -euo pipefail
+          tracked=$(git ls-files -- '*.so' '*.o' '*.d' '*target/*' '*.csv' | cat)
+          if [ -n "$tracked" ]; then
+            echo "ERROR: forbidden artifacts tracked in git" >&2
+            exit 1
+          fi
+
+      - name: Run Step 3 sensitivity (branch-gated, read-only Kaggle download, umask 077, Kaggle env purged before models)
+        shell: bash
+        env:
+          NBC_RUST_LIB: ${{ github.workspace }}/rust/novartis_rs/target/release/libnovartis_rs.so
+          KAGGLEBREAST: ${{ secrets.KAGGLEBREAST }}
+          DAY99_KAGGLE_SECRET: ${{ secrets.KAGGLEBREAST }}
+        run: |
+          set -eo pipefail
+          timeout 35m python scripts/step3_sensitivity.py --workers 4 \
+            --out "$RUNNER_TEMP/step3_sens.json"
+
+      - name: Publish ONLY aggregate Step 3 sensitivity JSON via Check Run
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f "$RUNNER_TEMP/step3_sens.json" ]; then
+            python3 scripts/ci_post_summary.py --label step3-sensitivity --file "$RUNNER_TEMP/step3_sens.json"
+          else
+            echo "ERROR: step3_sens.json was not produced" >&2
+            exit 1
+          fi

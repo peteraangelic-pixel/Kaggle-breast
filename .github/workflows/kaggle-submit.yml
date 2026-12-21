@@ -1,0 +1,121 @@
+name: kaggle-submit
+
+# Intentionally has ONLY `workflow_dispatch` (NO `push` trigger) so ordinary code pushes NEVER spend
+# the competition's 3 submissions/day budget. To trigger, dispatch explicitly on branch
+# `arena/926955cb-kaggle-breast` with input `confirm = SUBMIT_V1_AND_V2`.
+# Both kernels are private (`is_private: true`), Internet OFF (`enable_internet: false`), CPU only
+# (`enable_gpu: false`), `competition_sources: ["novartis-breastcancer"]`. Rule B(5) respected:
+# no patient rows, USUBJID, OOF/test predictions or real submission.csv ever leave Kaggle / runner RAM;
+# only aggregate limits, statuses and public_score are published via Check Run `ci-sum-kaggle-submit`.
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Type exact confirmation token to submit V1 and V2 on Novartis"
+        type: choice
+        options:
+          - NO
+          - SUBMIT_V1_AND_V2
+        default: NO
+      poll_minutes:
+        description: "Max minutes to poll submissions for LB score after kernel runs COMPLETE"
+        type: string
+        default: "210"
+
+permissions:
+  contents: read
+  checks: write
+
+concurrency:
+  group: kaggle-submit-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  kaggle-submit:
+    if: github.ref == 'refs/heads/arena/926955cb-kaggle-breast' && github.event.inputs.confirm == 'SUBMIT_V1_AND_V2'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 330
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Rust toolchain (no target-cpu=native -> portable glibc <= 2.35 binary)
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      - name: Python deps (installed with ZERO Kaggle secrets in env)
+        run: |
+          python -m pip install --disable-pip-version-check --upgrade pip
+          python -m pip install --disable-pip-version-check \
+            numpy pandas scipy scikit-learn xgboost catboost threadpoolctl kaggle nbformat pytest
+
+      - name: Build portable libnovartis_rs.so on ubuntu-22.04 (code only, no credentials)
+        run: |
+          set -euo pipefail
+          if [ -f rust/novartis_rs/Cargo.lock ]; then
+            cargo build --release --locked --manifest-path rust/novartis_rs/Cargo.toml
+          else
+            cargo build --release --manifest-path rust/novartis_rs/Cargo.toml
+          fi
+          test -f rust/novartis_rs/target/release/libnovartis_rs.so
+
+      - name: Ensure no binaries or CSVs are tracked in git
+        run: |
+          set -euo pipefail
+          tracked=$(git ls-files -- '*.so' '*.o' '*.d' '*target/*' '*.csv' | cat)
+          if [ -n "$tracked" ]; then
+            echo "ERROR: forbidden compiled/data artifacts tracked in git" >&2
+            exit 1
+          fi
+
+      - name: Pre-flight synthetic tests + offline verifier on /tmp notebook (ZERO Kaggle secrets)
+        env:
+          NBC_TEST_SO: ${{ github.workspace }}/rust/novartis_rs/target/release/libnovartis_rs.so
+          TMPDIR: /tmp
+        run: |
+          set -eo pipefail
+          python -m pytest -q tests/test_step23_guards.py
+          python scripts/build_notebook.py \
+            --so "$NBC_TEST_SO" \
+            --out "$RUNNER_TEMP/preflight.ipynb"
+          python scripts/verify_offline.py \
+            --ipynb "$RUNNER_TEMP/preflight.ipynb" \
+            --so-bin "$NBC_TEST_SO"
+          rm -f "$RUNNER_TEMP/preflight.ipynb"
+
+      - name: Build, verify offline, push private kernels, wait for COMPLETE & submit V1 and V2
+        shell: bash
+        env:
+          KAGGLEBREAST: ${{ secrets.KAGGLEBREAST }}
+          NBC_SO_PATH: ${{ github.workspace }}/rust/novartis_rs/target/release/libnovartis_rs.so
+          POLL_MINUTES: ${{ github.event.inputs.poll_minutes }}
+        run: |
+          set -eo pipefail
+          timeout 290m python scripts/kaggle_gh_pipeline.py \
+            --so "$NBC_SO_PATH" \
+            --summary-json "$RUNNER_TEMP/kaggle_submit_summary.json" \
+            --poll-minutes "$POLL_MINUTES" || echo "kaggle_gh_pipeline.py returned non-zero rc=$? (aggregate summary JSON still published below)"
+
+      - name: Publish aggregate-only Kaggle submission status/score via Check Run (no Kaggle secret here)
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -eo pipefail
+          if [ -f "$RUNNER_TEMP/kaggle_submit_summary.json" ]; then
+            python3 scripts/ci_post_summary.py --label kaggle-submit --file "$RUNNER_TEMP/kaggle_submit_summary.json"
+          else
+            echo "ERROR: kaggle_submit_summary.json missing — Kaggle pipeline failed before writing summary" >&2
+            exit 1
+          fi

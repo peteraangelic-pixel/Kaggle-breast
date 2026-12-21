@@ -10,6 +10,7 @@ on:
       - 'scripts/build_notebook.py'
       - 'scripts/ci_nb_smoke.py'
       - 'scripts/ci_post_summary.py'
+      - 'scripts/verify_offline.py'
       - 'notebooks/**'
       - '.github/workflows/rust-ci.yml'
   workflow_dispatch:
@@ -161,7 +162,7 @@ jobs:
       - name: Install Python test dependencies
         run: |
           python -m pip install --disable-pip-version-check --upgrade pip
-          python -m pip install --disable-pip-version-check numpy pandas scipy scikit-learn xgboost catboost threadpoolctl nbformat nbclient ipykernel
+          python -m pip install --disable-pip-version-check numpy pandas scipy scikit-learn xgboost catboost threadpoolctl nbformat nbclient ipykernel pytest
 
       - name: Download .so artifact into runner.temp
         uses: actions/download-artifact@v4
@@ -174,6 +175,21 @@ jobs:
           python scripts/build_notebook.py \
             --so "$RUNNER_TEMP/rust_pkg/libnovartis_rs.so" \
             --out "$RUNNER_TEMP/novartis_submission_embedded.ipynb"
+
+      - name: Run offline verifier on built notebook (AST, ELF from CI .so, py_compile, paths, guards, symtable)
+        run: |
+          set -eo pipefail
+          python scripts/verify_offline.py \
+            --ipynb "$RUNNER_TEMP/novartis_submission_embedded.ipynb" \
+            --so-bin "$RUNNER_TEMP/rust_pkg/libnovartis_rs.so"
+
+      - name: Run Step 2 & Step 3 guard tests on synthetic /tmp data only (pytest)
+        env:
+          NBC_TEST_SO: ${{ runner.temp }}/rust_pkg/libnovartis_rs.so
+          TMPDIR: /tmp
+        run: |
+          set -eo pipefail
+          python -m pytest -q tests/test_step23_guards.py
 
       - name: Run nbclient smoke (native+spawn and NBC_DISABLE_NATIVE=1, synthetic data)
         run: |

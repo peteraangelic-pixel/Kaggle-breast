@@ -230,12 +230,18 @@ def run_final_pipeline(
     test_b, test_tabs = load_split(root, "test")
     validate_train_labels(train_b)
 
+    # Always cover every `test.csv` patient ID. `sample_submission.csv` supplies row order
+    # only when its ID set equals `test.csv` (guards against a placeholder-only sample file
+    # if scoring swaps `test.csv` to hidden patients without refreshing sample_submission).
+    test_ids_str = test_b[ID].astype(str).values
+    sample_sub = pd.DataFrame({ID: test_ids_str, "prediction": 0.5})
     sample_path = Path(root) / "sample_submission.csv"
     if sample_path.is_file():
-        sample_sub = pd.read_csv(sample_path, dtype={ID: str})
-        sample_sub[ID] = sample_sub[ID].astype(str)
-    else:
-        sample_sub = pd.DataFrame({ID: test_b[ID].astype(str).values, "prediction": 0.5})
+        _ss = pd.read_csv(sample_path, dtype={ID: str})
+        if ID in _ss.columns:
+            _ss_ids = _ss[ID].astype(str).values
+            if len(_ss_ids) == len(test_ids_str) and set(_ss_ids) == set(test_ids_str):
+                sample_sub = pd.DataFrame({ID: _ss_ids, "prediction": 0.5})
 
     print(f"[data] root={root} | train={train_b.shape} | test={test_b.shape} | "
           f"sample_sub={len(sample_sub)}", flush=True)

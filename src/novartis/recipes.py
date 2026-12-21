@@ -58,6 +58,23 @@ def _day_filtered(tabs: dict, name: str, day_col: str, day_max: float = 99.0) ->
     return df
 
 
+
+def _endday_series(df: pd.DataFrame, col: str, day_max: float = 99.0) -> pd.Series:
+    """Numeric ENDDAY capped at `day_max` (99-day observation window); NaN stays NaN.
+
+    Measured on competition TRAIN in Step 1 (CI `step1-audit`): `PTMEDENDDAY` and
+    `RADIOENDDAY` had 0.0% of rows > 99 (and ~97.4% / ~95.7% of non-missing values < 0,
+    plus ~1.2% / ~3.6% non-missing shares in 0 < ENDDAY <= 99). This cap is therefore
+    a no-op on observed competition train (identical features / OOF) while guarding
+    against future end dates beyond day 99. Values in 1..99 and NaN are kept.
+    """
+    if col in df.columns:
+        s = pd.to_numeric(df[col], errors="coerce").astype(float)
+    else:
+        s = pd.Series(np.nan, index=df.index, dtype=float)
+    return s.clip(upper=float(day_max))
+
+
 def _fill_stat_dict(st: dict, keys, idx: pd.Index, series_map: dict, fill=np.nan) -> None:
     for k in keys:
         if k in series_map and series_map[k] is not None:
@@ -415,7 +432,7 @@ def fe_compact155(base: pd.DataFrame, tabs: dict, day_max: float = 99.0) -> pd.D
         mm = m.copy()
         mm[ID] = mm[ID].astype(str)
         start = pd.to_numeric(mm.get("PTMEDSTARTDAY", np.nan), errors="coerce")
-        end = pd.to_numeric(mm.get("PTMEDENDDAY", np.nan), errors="coerce")
+        end = _endday_series(mm, "PTMEDENDDAY", day_max)
         pset = pd.to_numeric(mm.get("PTMEDSET", np.nan), errors="coerce")
         pnam = pd.to_numeric(mm.get("PTMEDNAM", np.nan), errors="coerce")
         preas = pd.to_numeric(mm.get("PTMEDREAS", np.nan), errors="coerce")
@@ -481,7 +498,7 @@ def fe_compact155(base: pd.DataFrame, tabs: dict, day_max: float = 99.0) -> pd.D
         rr_df = r.copy()
         gid = rr_df[ID].astype(str)
         rstart = pd.to_numeric(rr_df.get("RADIOSTARTDAY", np.nan), errors="coerce")
-        rend = pd.to_numeric(rr_df.get("RADIOENDDAY", np.nan), errors="coerce")
+        rend = _endday_series(rr_df, "RADIOENDDAY", day_max)
         rset = pd.to_numeric(rr_df.get("RADIOSET", np.nan), errors="coerce")
         st["r_n"] = gid.value_counts().reindex(ids).fillna(0.0).astype(float)
         st["r_last_end"] = (-rend.groupby(gid).max()).reindex(ids)
@@ -651,7 +668,7 @@ def fe_v1_plain(base: pd.DataFrame, tabs: dict, day_max: float = 99.0) -> pd.Dat
         mm = m.copy()
         gid = mm[ID].astype(str)
         stt = pd.to_numeric(mm.get("PTMEDSTARTDAY", np.nan), errors="coerce")
-        endd = pd.to_numeric(mm.get("PTMEDENDDAY", np.nan), errors="coerce")
+        endd = _endday_series(mm, "PTMEDENDDAY", day_max)
         pnam = pd.to_numeric(mm.get("PTMEDNAM", np.nan), errors="coerce")
         pset = pd.to_numeric(mm.get("PTMEDSET", np.nan), errors="coerce")
         preas = pd.to_numeric(mm.get("PTMEDREAS", np.nan), errors="coerce")
@@ -685,7 +702,7 @@ def fe_v1_plain(base: pd.DataFrame, tabs: dict, day_max: float = 99.0) -> pd.Dat
         rr_df = r.copy()
         gid = rr_df[ID].astype(str)
         rst = pd.to_numeric(rr_df.get("RADIOSTARTDAY", np.nan), errors="coerce")
-        rend = pd.to_numeric(rr_df.get("RADIOENDDAY", np.nan), errors="coerce")
+        rend = _endday_series(rr_df, "RADIOENDDAY", day_max)
         rset = pd.to_numeric(rr_df.get("RADIOSET", np.nan), errors="coerce")
         rloc = pd.to_numeric(rr_df.get("RADIOLOC", np.nan), errors="coerce")
         st["r_n"] = gid.value_counts().reindex(ids).fillna(0.0).astype(float)
@@ -881,7 +898,7 @@ def fe_mohsen(base: pd.DataFrame, tabs: dict, day_max: float = 99.0) -> pd.DataF
         pmx = pm.copy()
         gid = pmx[ID].astype(str)
         start = pd.to_numeric(pmx.get("PTMEDSTARTDAY", np.nan), errors="coerce")
-        end = pd.to_numeric(pmx.get("PTMEDENDDAY", np.nan), errors="coerce")
+        end = _endday_series(pmx, "PTMEDENDDAY", day_max)
         nam = pd.to_numeric(pmx.get("PTMEDNAM", np.nan), errors="coerce")
         pset = pd.to_numeric(pmx.get("PTMEDSET", np.nan), errors="coerce")
         reas = pd.to_numeric(pmx.get("PTMEDREAS", np.nan), errors="coerce")
@@ -948,7 +965,7 @@ def fe_mohsen(base: pd.DataFrame, tabs: dict, day_max: float = 99.0) -> pd.DataF
     if pm is not None and len(pm) > 0 and ID in pm.columns:
         pmx2 = pm.copy()
         stt2 = pd.to_numeric(pmx2.get("PTMEDSTARTDAY", np.nan), errors="coerce")
-        end2 = pd.to_numeric(pmx2.get("PTMEDENDDAY", np.nan), errors="coerce")
+        end2 = _endday_series(pmx2, "PTMEDENDDAY", day_max)
         pset2 = pd.to_numeric(pmx2.get("PTMEDSET", np.nan), errors="coerce")
         pnam2 = pd.to_numeric(pmx2.get("PTMEDNAM", np.nan), errors="coerce")
         pmx2["_eos"] = end2.fillna(0.0).where(end2.notna() | stt2.isna(), 0.0)
@@ -983,7 +1000,7 @@ def fe_mohsen(base: pd.DataFrame, tabs: dict, day_max: float = 99.0) -> pd.DataF
     st["relapse_5y"] = ((st["rec_med"] > -1826) & nd).astype(float)
     if pm is not None and len(pm) > 0 and ID in pm.columns:
         pmx3 = pm.copy()
-        end3 = pd.to_numeric(pmx3.get("PTMEDENDDAY", np.nan), errors="coerce")
+        end3 = _endday_series(pmx3, "PTMEDENDDAY", day_max)
         pnam3 = pd.to_numeric(pmx3.get("PTMEDNAM", np.nan), errors="coerce")
         gid3 = pmx3[ID].astype(str)
         emask = pnam3.isin([1, 2, 3, 4])

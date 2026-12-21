@@ -85,6 +85,15 @@ def find_data_root(explicit: str | os.PathLike | None = None) -> Path:
                 if _looks_like_comp_root(sub.parent) and (sub.parent / "sample_submission.csv").exists():
                     return sub.parent.resolve()
 
+    # Kaggle competition mount(s) — prefer official competition mount `/kaggle/input/competitions/<slug>`
+    # first (same priority order as validated public/day99 notebook on this competition), then legacy slug.
+    for _cand in (
+        Path("/kaggle/input/competitions/novartis-breastcancer"),
+        Path("/kaggle/input/novartis-breastcancer"),
+    ):
+        if _looks_like_comp_root(_cand):
+            return _cand.resolve()
+
     # Kaggle input mount (works both interactively and in competition rerun).
     kaggle_in = Path("/kaggle/input")
     if kaggle_in.is_dir():
@@ -93,8 +102,15 @@ def find_data_root(explicit: str | os.PathLike | None = None) -> Path:
             if _looks_like_comp_root(p.parent)
         ]
         if hits:
-            # Prefer the competition slug folder if several datasets contain train.csv.
-            hits.sort(key=lambda p: (0 if "novartis-breastcancer" in str(p).lower() else 1, len(str(p))))
+            # Prefer competition mount or competition slug over unrelated datasets.
+            def _prio(p: Path) -> tuple:
+                s = str(p).lower()
+                if "competitions/novartis-breastcancer" in s:
+                    return (0, len(s))
+                if "novartis-breastcancer" in s:
+                    return (1, len(s))
+                return (2, len(s))
+            hits.sort(key=_prio)
             return hits[0].resolve()
 
     cwd = Path.cwd()
