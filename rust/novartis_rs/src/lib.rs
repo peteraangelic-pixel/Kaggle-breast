@@ -1471,8 +1471,9 @@ mod tests {
         assert_eq!(out_p, p + 1);
         assert_eq!(n_fl, 1);
         assert_eq!(fl[0], 2u32);
-        assert_eq!(n_rg, 1); // only column 0 has >10 unique values after impute/clip
+        assert_eq!(n_rg, 2); // col 0 and median-imputed col 2 both have >10 unique values
         assert_eq!(rg_cols[0], 0u32);
+        assert_eq!(rg_cols[1], 2u32);
         let mut out_z = vec![0.0; n * out_p];
         let ta = PrepTrArgs {
             n, p, out_p, n_tr: n, clip_q: 1, use_zclip: 0, zclip: 0.0,
