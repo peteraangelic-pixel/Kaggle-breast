@@ -1483,17 +1483,33 @@ mod tests {
         };
         assert_eq!(unsafe { nb_prep_transform(&ta) }, 0);
         assert!(out_z.iter().all(|v| v.is_finite()));
-        // Columns are transformed deterministically (identical rows -> identical Z).
-        for i in 1..n {
+        // Identical input rows must yield identical transformed rows (exact equality):
+        let mut xd = vec![0.0f64; n * p];
+        for i in 0..n {
+            let src = i % 6;
+            for j in 0..p {
+                xd[i * p + j] = x[src * p + j];
+            }
+        }
+        let mut out_zd = vec![0.0f64; n * out_p];
+        let ta_d = PrepTrArgs { x: xd.as_ptr(), out_z: out_zd.as_mut_ptr(), ..ta };
+        assert_eq!(unsafe { nb_prep_transform(&ta_d) }, 0);
+        for i in 0..n {
             for k in 0..n {
-                let same_raw = x[i * p] == x[k * p]
-                    && x[i * p + 2].is_nan() == x[k * p + 2].is_nan();
-                if same_raw {
+                if i % 6 == k % 6 {
                     for j in 0..out_p {
-                        assert_eq!(out_z[i * out_p + j], out_z[k * out_p + j]);
+                        assert_eq!(out_zd[i * out_p + j], out_zd[k * out_p + j]);
                     }
                 }
             }
+        }
+        // Thread-count invariance (2 threads vs 1 thread -> same numerical result):
+        nb_set_threads(1);
+        let mut out_z1 = vec![0.0f64; n * out_p];
+        let ta1 = PrepTrArgs { out_z: out_z1.as_mut_ptr(), ..ta };
+        assert_eq!(unsafe { nb_prep_transform(&ta1) }, 0);
+        for (a, b) in out_z.iter().zip(out_z1.iter()) {
+            assert!((a - b).abs() < 1e-12);
         }
         nb_set_threads(1);
     }
