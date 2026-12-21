@@ -1,0 +1,518 @@
+{
+  "real_data_aggregate_only": {
+    "benchmark_type": "real_data_aggregate_only",
+    "codex_models_on_real_data": {
+      "c77_sweep_c_vs_rust": {
+        "workers_2_like_codex_ci": {
+          "c": {
+            "configs_count": 77,
+            "elapsed_s": 27.091,
+            "folds": 5,
+            "mean_over_all_configs_c_6dp": 0.62594
+          },
+          "c_vs_rust_speedup": 1.0625,
+          "max_abs_c_diff_c_vs_rust": 0.0,
+          "note": "Codex `benchmark.py` 77-config 5-fold search via `rust_search.main` (spawn pool, threadpool_limits(1), RAYON_NUM_THREADS=1 -> no Rayon multi-thread speedup here).",
+          "repeats": 1,
+          "rust": {
+            "configs_count": 77,
+            "elapsed_s": 25.497,
+            "folds": 5,
+            "mean_over_all_configs_c_6dp": 0.62594
+          },
+          "workers": 2
+        },
+        "workers_eq_pool_4": {
+          "c": {
+            "configs_count": 77,
+            "elapsed_s": 24.132,
+            "folds": 5,
+            "mean_over_all_configs_c_6dp": 0.62594
+          },
+          "c_vs_rust_speedup": 1.1,
+          "max_abs_c_diff_c_vs_rust": 0.0,
+          "note": "Codex `benchmark.py` 77-config 5-fold search via `rust_search.main` (spawn pool, threadpool_limits(1), RAYON_NUM_THREADS=1 -> no Rayon multi-thread speedup here).",
+          "repeats": 1,
+          "rust": {
+            "configs_count": 77,
+            "elapsed_s": 21.938,
+            "folds": 5,
+            "mean_over_all_configs_c_6dp": 0.62594
+          },
+          "workers": 4
+        }
+      },
+      "data_facts": {
+        "cv_seed": 299,
+        "folds": 5,
+        "splitter": "StratifiedKFold(5, shuffle=True, random_state=299)",
+        "train_rows": 1146,
+        "train_st1_rows": 0,
+        "train_st2_rows": 1146,
+        "views_panel_keys": [
+          "clinical",
+          "compact",
+          "core",
+          "full",
+          "safety",
+          "small"
+        ],
+        "views_total_feature_cols_sum": 380
+      },
+      "predict_final_ch2": {
+        "codex_day99_rust_rankfit_spawn_pool": {
+          "errors_count": 0,
+          "errors_types": [],
+          "fit_only_sum_s": 4.734,
+          "fold_fit_s": [
+            1.041,
+            1.031,
+            1.02,
+            0.854,
+            0.789
+          ],
+          "mp_workers": 4,
+          "rankfit_mode": "codex_rust",
+          "returned_keys_per_fold_max": 1,
+          "st2_registry_proxy_oof_c_5fold_mean": {
+            "predict_final_CHOICE2": 0.638486
+          },
+          "wall_s": 3.71
+        },
+        "comparison_scope": "Like-for-like on identical recipe (`predict_final[:, CHOICE]` where CHOICE=2) and identical folds. Cross-recipe comparisons with `variants` below are DIFFERENT recipes.",
+        "numpy_sequential_1_worker": {
+          "errors_count": 0,
+          "errors_types": [],
+          "fit_only_sum_s": 3.575,
+          "fold_fit_s": [
+            0.718,
+            0.718,
+            0.717,
+            0.707,
+            0.714
+          ],
+          "mp_workers": 1,
+          "rankfit_mode": "numpy",
+          "returned_keys_per_fold_max": 1,
+          "st2_registry_proxy_oof_c_5fold_mean": {
+            "predict_final_CHOICE2": 0.638486
+          },
+          "wall_s": 3.683
+        },
+        "numpy_spawn_pool": {
+          "errors_count": 0,
+          "errors_types": [],
+          "fit_only_sum_s": 5.332,
+          "fold_fit_s": [
+            1.187,
+            1.214,
+            1.147,
+            0.981,
+            0.803
+          ],
+          "mp_workers": 4,
+          "rankfit_mode": "numpy",
+          "returned_keys_per_fold_max": 1,
+          "st2_registry_proxy_oof_c_5fold_mean": {
+            "predict_final_CHOICE2": 0.638486
+          },
+          "wall_s": 3.833
+        },
+        "our_rust_rankfit_spawn_pool": {
+          "errors_count": 0,
+          "errors_types": [],
+          "fit_only_sum_s": 5.206,
+          "fold_fit_s": [
+            1.141,
+            1.143,
+            1.121,
+            0.963,
+            0.839
+          ],
+          "mp_workers": 4,
+          "rankfit_mode": "our_rust",
+          "returned_keys_per_fold_max": 1,
+          "st2_registry_proxy_oof_c_5fold_mean": {
+            "predict_final_CHOICE2": 0.638486
+          },
+          "wall_s": 3.813
+        },
+        "speedup_codex_rust_rankfit_vs_numpy_rankfit_same_pool": 1.0332,
+        "speedup_our_rust_rankfit_vs_numpy_rankfit_same_pool": 1.0052,
+        "speedup_spawn_pool_vs_sequential": 0.9609
+      },
+      "variants_v2_boost": {
+        "comparison_scope": "Like-for-like NumPy sequential vs NumPy `spawn` pool on IDENTICAL `variants` recipe from Codex `day99_boost.ipynb` cell 9 (48 XGB-Cox / XGB-AFT / CatBoost fits + family blends incl. `v2_boost`). Different recipe from our bio/moh/core3/fork blend. `variants['v2']` equals `predict_final[:, -1]` (CHOICE=2) \u2014 cross-checked below.",
+        "numpy_sequential_1_worker": {
+          "errors_count": 0,
+          "errors_types": [],
+          "fit_only_sum_s": 14.615,
+          "fold_fit_s": [
+            2.921,
+            2.93,
+            2.908,
+            2.917,
+            2.938
+          ],
+          "mp_workers": 1,
+          "rankfit_mode": "numpy",
+          "returned_keys_per_fold_max": 54,
+          "st2_registry_proxy_oof_c_5fold_mean": {
+            "variants__aft_family": 0.634471,
+            "variants__boost_family": 0.637151,
+            "variants__cat_family": 0.631692,
+            "variants__v2": 0.638486,
+            "variants__v2_boost": 0.641204,
+            "variants__xcox_family": 0.638296
+          },
+          "wall_s": 14.633
+        },
+        "numpy_spawn_pool": {
+          "errors_count": 0,
+          "errors_types": [],
+          "fit_only_sum_s": 21.993,
+          "fold_fit_s": [
+            4.597,
+            4.943,
+            4.634,
+            4.632,
+            3.188
+          ],
+          "mp_workers": 4,
+          "rankfit_mode": "numpy",
+          "returned_keys_per_fold_max": 54,
+          "st2_registry_proxy_oof_c_5fold_mean": {
+            "variants__aft_family": 0.634471,
+            "variants__boost_family": 0.637151,
+            "variants__cat_family": 0.631692,
+            "variants__v2": 0.638486,
+            "variants__v2_boost": 0.641204,
+            "variants__xcox_family": 0.638296
+          },
+          "wall_s": 9.467
+        },
+        "speedup_spawn_pool_vs_sequential": 1.5457,
+        "variants_v2_matches_predict_final_ch2_max_abs_c_diff": 0.0
+      }
+    },
+    "completed_blocks": [
+      "our_pipeline_on_real_data",
+      "codex_models_on_real_data"
+    ],
+    "hardware_and_versions": {
+      "catboost": "1.2.10",
+      "cpu_count_os_cpu_count": 4,
+      "cpu_model_name": "AMD EPYC 7763 64-Core Processor",
+      "nproc_sched_getaffinity": 4,
+      "numpy": "2.5.5",
+      "platform": "Linux-7.0.0-1024-azure-x86_64-with-glibc2.43",
+      "python": "3.12.16",
+      "scipy": "1.18.1",
+      "sklearn": "1.10.0",
+      "xgboost": "3.4.1"
+    },
+    "honesty_and_rules_notes": {
+      "cross_pipeline_vs_like_for_like": "Codex `predict_final` (CHOICE=2 from finalists.py), Codex `variants`/`v2_boost` (day99_boost.ipynb cell 9), and our `bio/moh/core3/fork` blend are DIFFERENT recipes. Only comparisons with `like_for_like` / explicit same-pool or sequential-vs-pool labels change ONLY backend/scheduling on identical recipes & folds.",
+      "no_kaggle_submit": "Strictly read-only Kaggle data download (kagglehub.competition_download / `kaggle competitions download` via Codex `actions_compare.fetch`). ZERO Kaggle submissions made. `submit_final`, `submit_boost`, `locate` are never executed (AST FunctionDef-only extraction for `variants` and `rank_predict`).",
+      "st2_registry_proxy": "Competition train.csv is 100% STUDYTYPE==2 (registry). All OOF Harrell C on CV folds of train are labeled ST2 registry proxy (~0.5-0.8 range on registry labels) and are NEVER the competition metric 0.5*C(ST1)+0.5*C(ST2) (trial patients are in hidden test). Blend weights are fixed published constants and NEVER tuned on OOF.",
+      "synthetic_vs_lb": "Neither these timings nor synthetic microbenchmarks establish public LB 0.71 or trial C 0.74-0.76 \u2014 those figures belong to the original public Kaggle recipes."
+    },
+    "our_pipeline_on_real_data": {
+      "blend_weights_note": "reg_weights are applied to ST2 (registry) domain; all train rows are ST2 so ST2 OOF blend uses reg_weights.",
+      "like_for_like_summary": {
+        "speedup_numpy_spawn_pool_vs_numpy_sequential": 2.1784,
+        "speedup_rust_seq_rayon_vs_rust_spawn_pool": 0.7272,
+        "speedup_rust_spawn_pool_vs_numpy_sequential": 2.5829,
+        "speedup_rust_spawn_pool_vs_numpy_spawn_pool_identical_workers": 1.1857
+      },
+      "protocol": "run_final_pipeline(quick=False, run_cv=True, n_splits=5, seeds=(2026,), save_summary_csv=False), fixed Variant-1 weights trial={'bio': 0.45, 'core3': 0.35, 'moh': 0.2} and reg={'fork': 0.4, 'bio': 0.35, 'core3': 0.25} (never tuned on OOF), identical folds for all 4 configs. 1 seed x 5 folds (plus full-train refits inside pipeline) chosen to fit CI wall budget; all wall_s include feature engineering and model fits on identical folds/seeds.",
+      "runs": {
+        "numpy_sequential": {
+          "mp_workers": 1,
+          "native_disabled_env": true,
+          "native_enabled_for_this_run": false,
+          "out_dir_files_were_only_submission_csv": true,
+          "rayon_threads_sequential_or_in_worker": 1,
+          "recipes_in_oof_count": 4,
+          "st2_registry_proxy_oof_c_blend_fixed_regW": 0.640613,
+          "st2_registry_proxy_oof_c_per_recipe": {
+            "bio": 0.651063,
+            "core3": 0.628481,
+            "fork": 0.631617,
+            "moh": 0.643469
+          },
+          "submission_shape_ok": [
+            6,
+            2
+          ],
+          "test_blend_recipe_count": 4,
+          "used_fallback": false,
+          "wall_s": 169.092
+        },
+        "numpy_spawn_pool": {
+          "mp_workers": 4,
+          "native_disabled_env": true,
+          "native_enabled_for_this_run": false,
+          "out_dir_files_were_only_submission_csv": true,
+          "rayon_threads_sequential_or_in_worker": 1,
+          "recipes_in_oof_count": 4,
+          "st2_registry_proxy_oof_c_blend_fixed_regW": 0.640613,
+          "st2_registry_proxy_oof_c_per_recipe": {
+            "bio": 0.651063,
+            "core3": 0.628481,
+            "fork": 0.631617,
+            "moh": 0.643469
+          },
+          "submission_shape_ok": [
+            6,
+            2
+          ],
+          "test_blend_recipe_count": 4,
+          "used_fallback": false,
+          "wall_s": 77.621
+        },
+        "rust_sequential_rayon_pool": {
+          "mp_workers": 1,
+          "native_disabled_env": false,
+          "native_enabled_for_this_run": true,
+          "out_dir_files_were_only_submission_csv": true,
+          "rayon_threads_sequential_or_in_worker": 4,
+          "recipes_in_oof_count": 4,
+          "st2_registry_proxy_oof_c_blend_fixed_regW": 0.640644,
+          "st2_registry_proxy_oof_c_per_recipe": {
+            "bio": 0.651012,
+            "core3": 0.628481,
+            "fork": 0.631617,
+            "moh": 0.643438
+          },
+          "submission_shape_ok": [
+            6,
+            2
+          ],
+          "test_blend_recipe_count": 4,
+          "used_fallback": false,
+          "wall_s": 90.02
+        },
+        "rust_spawn_pool": {
+          "mp_workers": 4,
+          "native_disabled_env": false,
+          "native_enabled_for_this_run": true,
+          "out_dir_files_were_only_submission_csv": true,
+          "rayon_threads_sequential_or_in_worker": 1,
+          "recipes_in_oof_count": 4,
+          "st2_registry_proxy_oof_c_blend_fixed_regW": 0.64063,
+          "st2_registry_proxy_oof_c_per_recipe": {
+            "bio": 0.650946,
+            "core3": 0.628481,
+            "fork": 0.631617,
+            "moh": 0.643499
+          },
+          "submission_shape_ok": [
+            6,
+            2
+          ],
+          "test_blend_recipe_count": 4,
+          "used_fallback": false,
+          "wall_s": 65.467
+        }
+      }
+    },
+    "privacy": {
+      "temp_dir_mode_octal": "0o700",
+      "temp_dir_outside_repo": true,
+      "umask_octal": "0o77"
+    },
+    "spawn_pool_workers_for_pool_runs": 4
+  },
+  "source_workflow_runs": {
+    "benchmarks_run_id": 50801023262,
+    "runner_note": "synthetic-bench ran on ubuntu-latest (Intel Xeon 8573C, 4 vCPUs); real-data-bench ran on ubuntu-latest (AMD EPYC 7763, 4 vCPUs).",
+    "rust_ci_green_commit": "4e9078801fcbb8965b0492793b26549fedbe264c",
+    "rust_ci_green_run_id": 50801670532,
+    "synthetic_job_commit": "5813fe1 (production lib.rs/rankers.py code identical to 4e90788)"
+  },
+  "synthetic_microbench": {
+    "meta": {
+      "codex_reference_bins_built": true,
+      "hardware": {
+        "cpu_count_os_cpu_count": 4,
+        "cpu_model_name": "INTEL(R) XEON(R) PLATINUM 8573C",
+        "nproc_sched_getaffinity": 4,
+        "numpy": "2.4.6",
+        "platform": "Linux-7.0.0-1024-azure-x86_64-with-glibc2.43",
+        "python": "3.11.18"
+      },
+      "native_backend_loaded": true,
+      "numpy_blas_threads_env": 1,
+      "perf_native_imported_from_codex_dir": true,
+      "pool_workers_for_pool_rows": 4,
+      "rayon_threads_for_parallel_rows": 4,
+      "synthetic_data_only": true
+    },
+    "metric_workloads": [
+      {
+        "models": 32,
+        "n": 1146,
+        "rayon_threads": 4,
+        "speedup_vs_numpy": {
+          "C quadratic FFI": 5.93,
+          "Codex Rust day99_metric": 370.61,
+          "NumPy": 1.0,
+          "NumPy pool (warmed)": 2.42,
+          "Our Rust nb_harrell_c_batch (1 thread)": 117.99,
+          "Our Rust nb_harrell_c_batch (4 threads)": 301.85,
+          "Python loops": 0.32,
+          "Python pool (warmed)": 0.68
+        },
+        "speedup_vs_py_loop": {
+          "C quadratic FFI": 18.58,
+          "Codex Rust day99_metric": 1160.11,
+          "NumPy": 3.13,
+          "NumPy pool (warmed)": 7.56,
+          "Our Rust nb_harrell_c_batch (1 thread)": 369.35,
+          "Our Rust nb_harrell_c_batch (4 threads)": 944.88,
+          "Python loops": 1.0,
+          "Python pool (warmed)": 2.13
+        },
+        "timings_s": {
+          "C quadratic FFI": 0.061142,
+          "Codex Rust day99_metric": 0.000979,
+          "NumPy": 0.362825,
+          "NumPy pool (warmed)": 0.15022,
+          "Our Rust nb_harrell_c_batch (1 thread)": 0.003075,
+          "Our Rust nb_harrell_c_batch (4 threads)": 0.001202,
+          "Python loops": 1.135743,
+          "Python pool (warmed)": 0.534232
+        },
+        "workers": 4
+      },
+      {
+        "models": 256,
+        "n": 1146,
+        "rayon_threads": 4,
+        "speedup_vs_numpy": {
+          "C quadratic FFI": 6.02,
+          "Codex Rust day99_metric": 400.84,
+          "NumPy": 1.0,
+          "NumPy pool (warmed)": 2.54,
+          "Our Rust nb_harrell_c_batch (1 thread)": 118.65,
+          "Our Rust nb_harrell_c_batch (4 threads)": 323.1,
+          "Python loops": 0.32,
+          "Python pool (warmed)": 0.7
+        },
+        "speedup_vs_py_loop": {
+          "C quadratic FFI": 18.81,
+          "Codex Rust day99_metric": 1252.33,
+          "NumPy": 3.12,
+          "NumPy pool (warmed)": 7.94,
+          "Our Rust nb_harrell_c_batch (1 thread)": 370.68,
+          "Our Rust nb_harrell_c_batch (4 threads)": 1009.46,
+          "Python loops": 1.0,
+          "Python pool (warmed)": 2.17
+        },
+        "timings_s": {
+          "C quadratic FFI": 0.487922,
+          "Codex Rust day99_metric": 0.007328,
+          "NumPy": 2.937321,
+          "NumPy pool (warmed)": 1.155749,
+          "Our Rust nb_harrell_c_batch (1 thread)": 0.024757,
+          "Our Rust nb_harrell_c_batch (4 threads)": 0.009091,
+          "Python loops": 9.177039,
+          "Python pool (warmed)": 4.224608
+        },
+        "workers": 4
+      }
+    ],
+    "our_kernels": {
+      "cox_loss_grad_50_evals_916x300": {
+        "numpy_s": 0.00775,
+        "rust_1_s": 0.016027,
+        "rust_1_speedup_vs_numpy": 0.48
+      },
+      "fista_pairenet_200iter_916x155": {
+        "num_pairs": 217137,
+        "numpy_s": 0.643399,
+        "rust_1_s": 0.526093,
+        "rust_1_speedup_vs_numpy": 1.22,
+        "rust_4_s": 0.528974,
+        "rust_4_speedup_vs_numpy": 1.22,
+        "w_max_abs_diff_vs_numpy": 6.94e-17
+      },
+      "scaleprep": [
+        {
+          "config": {
+            "clip_q": true,
+            "flags": true,
+            "rank_gauss": true,
+            "zclip": null
+          },
+          "fit_speedup_1_vs_numpy": 33.78,
+          "fit_speedup_4_vs_numpy": 34.68,
+          "max_abs_diff_vs_numpy": 0.0,
+          "numpy_fit_s": 0.146896,
+          "numpy_transform_s": 0.117966,
+          "rust_1_fit_s": 0.004349,
+          "rust_1_transform_s": 0.006433,
+          "rust_4_fit_s": 0.004236,
+          "rust_4_transform_s": 0.003053,
+          "transform_speedup_1_vs_numpy": 18.34,
+          "transform_speedup_4_vs_numpy": 38.64
+        },
+        {
+          "config": {
+            "clip_q": true,
+            "flags": false,
+            "rank_gauss": true,
+            "zclip": 4.0
+          },
+          "fit_speedup_1_vs_numpy": 32.61,
+          "fit_speedup_4_vs_numpy": 33.63,
+          "max_abs_diff_vs_numpy": 0.0,
+          "numpy_fit_s": 0.136706,
+          "numpy_transform_s": 0.112413,
+          "rust_1_fit_s": 0.004192,
+          "rust_1_transform_s": 0.006315,
+          "rust_4_fit_s": 0.004066,
+          "rust_4_transform_s": 0.003002,
+          "transform_speedup_1_vs_numpy": 17.8,
+          "transform_speedup_4_vs_numpy": 37.45
+        },
+        {
+          "config": {
+            "clip_q": true,
+            "flags": true,
+            "rank_gauss": false,
+            "zclip": null
+          },
+          "fit_speedup_1_vs_numpy": 53.51,
+          "fit_speedup_4_vs_numpy": 55.19,
+          "max_abs_diff_vs_numpy": 8.88e-16,
+          "numpy_fit_s": 0.103512,
+          "numpy_transform_s": 0.085429,
+          "rust_1_fit_s": 0.001934,
+          "rust_1_transform_s": 0.001168,
+          "rust_4_fit_s": 0.001875,
+          "rust_4_transform_s": 0.000833,
+          "transform_speedup_1_vs_numpy": 73.11,
+          "transform_speedup_4_vs_numpy": 102.59
+        }
+      ],
+      "shape_train": [
+        916,
+        155
+      ],
+      "shape_transform": [
+        920,
+        155
+      ]
+    },
+    "pair_workload": {
+      "Codex Rust day99_pair (32 vectors, n=1146)": 0.067444,
+      "Full linear pair NumPy (40 w on 1146x300, BLAS=1)": 0.453947,
+      "Full linear pair Our Rust 1 thread (40 w on 1146x300)": 0.467168,
+      "Full linear pair Our Rust 4 threads (40 w on 1146x300)": 0.220348,
+      "NumPy pair loss+grad (32 vectors, n=1146)": 0.323197,
+      "Our Rust nb_pair_obj_vec (4 threads) (32 vectors)": 0.160569
+    }
+  }
+}

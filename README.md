@@ -243,3 +243,78 @@ Notes: `nb_pair_obj_vec` allocates its gradient buffer per call and uses Rayon d
 
 - **Cox Breslow loss+grad** (50 evaluations on `916×300`, `l2=1.5, l1=0.01`, 1 thread): NumPy `0.007750s` vs Rust 1T `0.016027s` (**0.48x** — i.e. **NumPy is ~2x faster** here!). Honest takeaway: for small matrices where NumPy groups risk sets via vectorized reverse-cumsum and evaluates `Z.T @ pull` through OpenBLAS SIMD `dgemv`, a 1-thread Rust loop is slower. Our Rust FFI accelerates `CoxBreslowRG` mainly through `ScalePrep` (RankGauss + missing flags) and pairwise kernels, not through a false claim about every Cox evaluation.
 - **PairwiseElasticNet FISTA** (200 iterations on `916×155`, 217137 comparable pairs): NumPy `0.643399s` vs Rust 1T `0.526093s` (**1.22x**) and Rust 4T `0.528974s` (**1.22x**), with fitted `w` matching NumPy to max abs difference `6.94e-17` (machine precision — `1e-16` level!). Speedup is modest because the pair-accumulation inner loop in `nb_pairenet_fit` is serial and memory-bandwidth-bound.
+
+### 7.2 Real-data benchmarks on Kaggle competition data (branch-gated CI, aggregate-only)
+
+- Run: `benchmarks` workflow, job `real-data-bench` (run ID `50801023262`), runner `ubuntu-latest`.
+- CPU: **AMD EPYC 7763 64-Core Processor**, `os.cpu_count()=4`, `sched_getaffinity=4` (`nproc` = 4 logical CPUs). Note: GitHub schedules each job on its own VM — this job ran on an AMD EPYC VM, whereas the synthetic microbenchmark above ran on an Intel Xeon VM. Compare times **within** each job, not raw seconds between different VMs.
+- Package versions on this runner: Python `3.12.16`, NumPy `2.5.5`, SciPy `1.18.1`, scikit-learn `1.10.0`, XGBoost `3.4.1`, CatBoost `1.2.10`.
+- Kaggle access: **read-only** download (`kagglehub.competition_download` via Codex `actions_compare.fetch` in an isolated subprocess). Credentials stored only in a private `0600` `KAGGLE_CONFIG_DIR/access_token` file (`umask(0o077)` = `0o77`, temp dir `0o700` outside repo, removed on exit). **Zero Kaggle submissions** were made by us; `submit_final`, `submit_boost` and `locate` were never called or executed. Only aggregate scalar statistics are recorded above / below; the regex guard verified zero 16-hex `USUBJID` tokens in the JSON.
+- Data facts confirmed on runner: `train.csv` has **1146 rows, 100% `STUDYTYPE==2`** (`ST1=0`, `ST2=1146`). Public `test.csv` downloaded from the competition is Kaggle's tiny synthetic placeholder (our pipeline's `submission.csv` had `6` rows = that placeholder's row count; on Kaggle scoring Kaggle swaps in the hidden 920-patient test set).
+
+#### 1) Our pipeline (`run_final_pipeline`) — comparison on identical folds & seeds (protocol in text)
+
+Protocol: `quick=False`, `n_splits=5`, `seeds=(2026,)` (**1 fixed seed × 5 folds**, plus each pipeline's own full-train refits — 1 seed chosen to keep all 4 configs comfortably inside CI budget), `save_summary_csv=False`, fixed Variant 1 weights `trial={bio:0.45, core3:0.35, moh:0.20}` and `reg={fork:0.40, bio:0.35, core3:0.25}` (never tuned on OOF). Every `wall_s` below includes feature engineering and model fitting on identical folds/seeds.
+
+| Config | Native `.so` | `mp_workers` (`spawn`) | Rayon threads / `NBC_THREADS` | Wall time (s) | Speedup vs reference | `used_fallback` | `out_dir` files |
+|---|---|---:|---|---:|---|---|---|
+| NumPy sequential (`numpy_sequential`) | off (`NBC_DISABLE_NATIVE=1`) | 1 | 1 / 1 (XGB, ET, CatBoost & BLAS all 1 thread) | 169.092 | 1.000x (baseline) | False | `submission.csv` only (True) |
+| NumPy `spawn` pool (`numpy_spawn_pool`) | off (`NBC_DISABLE_NATIVE=1`) | 4 | 1 / 1 per worker | 77.621 | **2.178x** vs NumPy seq | False | `submission.csv` only (True) |
+| Rust in `spawn` pool (`rust_spawn_pool`) | on | 4 | 1 / 1 per worker | 65.467 | **1.186x** vs NumPy pool; **2.583x** vs NumPy seq | False | `submission.csv` only (True) |
+| Rust sequential + Rayon (`rust_sequential_rayon_pool`) | on | 1 | 4 / 4 (XGB, ET, CatBoost & Rayon 4 threads) | 90.020 | 1.878x vs NumPy seq (not like-for-like thread count: uses 4 threads in-process) | False | `submission.csv` only (True) |
+
+Notes:
+- **Multiprocessing (`spawn`) dominates scaling** on 4 vCPUs: NumPy sequential **169.1s** -> NumPy 4-worker `spawn` pool **77.6s** (**2.1784x**).
+- **Rust FFI kernels add ~18.6% additional speedup (1.1857x)** inside the identical 4-worker pool (77.6s -> 65.5s), giving **2.5829x** combined over NumPy sequential. This is modest and expected: >80% of end-to-end time is fitting compiled C++ libraries (CatBoost/XGBoost) and sklearn `ExtraTreesRegressor` that are already native and already parallelised across workers, plus Python feature assembly.
+- NumPy sequential, NumPy pool and Rust variants produce the **same registry predictions to 5+ decimals**: blend ST2 OOF proxy C is `0.640613` in all configs (Rust diff ≤ 3e-5 from L-BFGS-B trajectory floating-point differences on different matrix layouts).
+- Note that `out_dir` in this CI job runs on a **6-row synthetic public `test.csv` placeholder** (`submission_shape_ok = [6, 2]`); only `train.csv` (1146 real registry patients) has real labels. On Kaggle scoring, Kaggle replaces `test.csv` with the hidden 920-patient set.
+
+**ST2 registry proxy OOF Harrell C (5-fold on `train.csv` = 1146 `STUDYTYPE=2` patients — NOT trial C and NOT competition `0.5*C1+0.5*C2`):**
+
+| Recipe / blend | ST2 registry proxy C (fixed weights) |
+|---|---:|
+| Our `bio` recipe | 0.651063 |
+| Our `moh` recipe | 0.643469 |
+| Our `fork` recipe | 0.631617 |
+| Our `core3` recipe | 0.628481 |
+| Our blend with fixed `reg_weights` (`fork:0.40, bio:0.35, core3:0.25`) | 0.640613 |
+
+Compare these registry CV numbers (~0.63–0.65) with the public Kaggle trial claims of ~0.74–0.76 / LB 0.71 quoted by the original authors: they are **different metrics on different populations** (100% registry ST2 here vs trial ST1 on Kaggle's hidden LB), so they cannot be directly equated.
+
+#### 2) Codex `predict_final` (`CHOICE=2`) and `variants`/`v2_boost` on real data
+
+Split scheme for both: Codex's `StratifiedKFold(5, shuffle=True, random_state=299)` on the 1146 ST2 rows of `train.csv`. `variants` was loaded via AST allowlist (only `def rank_predict` and `def variants` — zero `submit_*` calls) from `day99_boost.ipynb`.
+
+**Cross-recipe warning:** Codex `predict_final[:, CHOICE]`, Codex `v2_boost` and our 4-recipe blend are **different recipes**. Timings below are only compared like-for-like **within** the `predict_final` table (NumPy vs Rust rankfit on the same recipe/pool) or **within** the `variants` table (sequential vs pool on the same recipe).
+
+- **Codex `predict_final[:, CHOICE]` (`predict_final_ch2`):** fold fit takes only `~0.71s` sequentially (`fit_only_sum_s = 3.575s` across all 5 folds). Sequential wall `3.683s`, 4-worker `spawn` pool wall `3.833s` (pool ratio `0.9609x` — **process-pool startup (~2–3s of Python/XGBoost/sklearn imports in fresh interpreters)** is larger than the ~3.6s total compute!). Same-pool `rankfit` backends give `wall = 3.71s` with Codex's Rust `rankfit` (`1.0332x`) and `wall = 3.813s` with our Rust `rankfit` (`1.0052x`). ST2 registry proxy OOF C is `0.638486` **identical to 6 decimals in all 4 variants** (`errors_count = 0` everywhere).
+
+| Codex `variants` key (`day99_boost.ipynb` cell 9) | ST2 registry proxy OOF C (identical seq & pool, errors=0) |
+|---|---:|
+| `variants__aft_family` | 0.634471 |
+| `variants__boost_family` | 0.637151 |
+| `variants__cat_family` | 0.631692 |
+| `variants__v2` | 0.638486 |
+| `variants__v2_boost` | 0.641204 |
+| `variants__xcox_family` | 0.638296 |
+
+- **`variants` timing (different recipe — 54 returned keys from 48 XGB-Cox / XGB-AFT / CatBoost fits per fold):** sequential wall `14.633s` (`fit_only_sum_s = 14.615s`) vs 4-worker `spawn` pool wall `9.467s` -> **1.5457x**. Expected scaling is also bounded by scheduling 5 folds across 4 workers (2 waves: 4 folds then 1 fold -> max ideal compute ratio `5/2 = 2.5x` before spawn overhead).
+- Cross-check `variants['v2']` vs `predict_final[:, CHOICE]` mean C diff: `0.0` (exact agreement — verifies our AST runner is faithful).
+
+#### 3) Codex 77-configuration sweep: C FFI vs Rust/Rayon (`benchmark.py` via `rust_search.main`)
+
+Same code, folds and 5 folds (`repeats=1`) in both columns; only `benchmark.measure` and `benchmark.rankfit` switch between C FFI (`metric.c`) and Rust FFI (`native_lib.rs` via `native_backend.enable_search()`), with `RAYON_NUM_THREADS=1` and `threadpool_limits(1)` in workers (matching Codex's CI convention — **no Rayon multi-thread speedup** here):
+
+| Pool workers | Backend C (s) | Backend Rust (s) | Speedup Rust vs C | Max abs C diff across all 5×77 entries | Mean C over 77 configs (ST2 proxy) |
+|---|---:|---:|---:|---:|---:|
+| 4 | 24.132 | 21.938 | 1.1x | 0.0 | 0.62594 |
+| 2 | 27.091 | 25.497 | 1.0625x | 0.0 | 0.62594 |
+
+These full-sweep speedups (`1.06x`–`1.10x`) agree with Codex's own reported CI result (~`1.074x` on `nproc=1`): Harrell C and the small pairwise `rankfit` kernel are a tiny fraction of end-to-end model-search time, which is dominated by fitting sklearn Ridge/Huber/`ExtraTrees` and `HistGradientBoosting` — all of which are already compiled C/C++.
+
+---
+
+**Bottom line (honest summary):**
+- Harrell C microbench speedups (~370x on 1 thread, ~945x on 4 threads vs Python loop; ~120x / ~300x vs NumPy) come from **O(n log n) Fenwick algorithm + Rust compilation**, not from parallel magic (Codex's own Rust is in the same ~1 ms class for 32 vectors).
+- On real competition registry folds, our full pipeline runs in **~65s** with our Rust kernels inside a 4-worker `spawn` pool (vs **169s** NumPy sequential: **~2.6x combined**, of which **~2.2x** is `spawn` multiprocessing and **~1.19x** is our Rust kernels).
+- Cross-pipeline timings compare **different recipes**. All CV Harrell C numbers computed on `train.csv` are **ST2 registry proxy** values (train is 100% `STUDYTYPE=2`), **never** trial C and **never** the `0.5*C(ST1)+0.5*C(ST2)` competition score, and were **never** used to tune blend weights.
