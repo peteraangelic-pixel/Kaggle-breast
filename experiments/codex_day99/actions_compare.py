@@ -88,7 +88,10 @@ def fetch(directory):
               "import kagglehub,sys; kagglehub.competition_download('novartis-breastcancer',output_dir=sys.argv[1])",
               str(root)],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=240)
         if hub.returncode==0:
-            files={p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
+            # KaggleHub writes a documented internal .complete cache-marker folder.
+            # Ignore that folder only; require the full documented data schema.
+            files={p.relative_to(root).as_posix() for p in root.rglob("*")
+                   if p.is_file() and p.relative_to(root).parts[0] != ".complete"}
             if files==EXPECTED:
                 print("Download status: success via KaggleHub",flush=True)
                 print("Archive status: schema verified",flush=True)
