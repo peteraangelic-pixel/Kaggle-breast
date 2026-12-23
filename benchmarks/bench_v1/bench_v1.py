@@ -1359,8 +1359,9 @@ def clean_json(obj, depth=0):
 
 def audit_results(obj):
     """Raise AssertionError if any patient-level data, IDs or prediction vectors leaked into RESULTS."""
+    cleaned = clean_json(obj)
     forbidden_keys = {"usubjid", "usubjids", "oof", "oof_store", "oof_pred", "predictions", "preds", "patient_ids", "submission", "submission_csv"}
-    blob = json.dumps(obj, allow_nan=False)
+    blob = json.dumps(cleaned, allow_nan=False)
 
     def walk(o):
         if isinstance(o, dict):
@@ -1376,7 +1377,7 @@ def audit_results(obj):
         elif isinstance(o, str):
             assert len(o) <= 600, "Long string in RESULTS"
 
-    walk(obj)
+    walk(cleaned)
     assert len(blob) < 4_000_000, f"RESULTS JSON too large: {len(blob)} bytes"
     # Ensure no array of patient IDs (SELFTEST IDs or long hex tokens like 16-char IDs) appear.
     import re
@@ -1454,8 +1455,10 @@ def main():
     sched_prof = {}
     for c in S_full.columns:
         v = S_full[c].values.astype(float)
+        vv = v[np.isfinite(v)]
+        qvals = [round(float(np.quantile(vv, qq)), 2) for qq in (0.1, 0.25, 0.5, 0.75, 0.9)] if len(vv) else [None] * 5
         sched_prof[c] = {
-            "q": [round(float(np.quantile(v, qq)), 2) for qq in (0.1, 0.25, 0.5, 0.75, 0.9)],
+            "q": qvals,
             "frac_ge3": round(float((v >= 3).mean()), 4) if c.startswith("n_") else None,
         }
     RESULTS["visit_schedule_summary"] = sched_prof
@@ -1749,6 +1752,7 @@ def main():
         assert max_c > 0.58, f"SELFTEST max C too low ({max_c:.4f}) - check feature/model pipeline signal flow!"
         assert "results" in (transfer_out.get("tl_ecog") or {}), f"SELFTEST transfer test missing: {transfer_out.get('tl_ecog')}"
         assert "V_traj_tot::cox15" in stress_out, f"SELFTEST stress missing: {list(stress_out)[:5]}"
+        assert any(c.startswith("lastd_") and bool(np.isnan(S_full[c].values.astype(float)).any()) for c in S_full.columns), "SELFTEST must include NaN lastd_* schedule values!"
         st_ctl = stress_out.get("V_base_prior::cox15", {})
         assert abs(st_ctl.get("delta_C_thinned_minus_clean", 99)) < 1e-6, f"Control V_base_prior should not change under visit thinning: {st_ctl}"
 
@@ -1880,6 +1884,11 @@ def make_synthetic(n=1146):
         elif name == "PriorSUR" and len(df_p):
             df_p.loc[df_p.index[::11], "SURGERYRESIDIS"] = np.nan
         tabs[name] = df_p
+    # Simulate real-data patients with ZERO records in QS2 / ECG (makes lastd_QS2 / lastd_ECG NaN in sched_block).
+    drop_qs2 = set(base[ID].iloc[::8].tolist())
+    drop_ecg = set(base[ID].iloc[5::9].tolist())
+    tabs["QS2"] = tabs["QS2"][~tabs["QS2"][ID].isin(drop_qs2)].reset_index(drop=True)
+    tabs["ECG"] = tabs["ECG"][~tabs["ECG"][ID].isin(drop_ecg)].reset_index(drop=True)
     return base, tabs
 
 
