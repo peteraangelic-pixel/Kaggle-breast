@@ -1,0 +1,54 @@
+name: Day99 Kaggle read-only diagnostic
+on:
+  push:
+    branches: [codex/day99-survival]
+    paths: ['.github/workflows/day99-kaggle-diagnostic.yml']
+permissions:
+  contents: read
+jobs:
+  diagnostic:
+    if: github.ref == 'refs/heads/codex/day99-survival'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: c7122b2c52280bed8fce084e3ff6508975f67fcd
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install kaggle==2.2.5
+      - name: Read-only authentication and Kaggle allowance
+        env:
+          KAGGLEBREAST: ${{ secrets.KAGGLEBREAST }}
+        run: |
+          python - <<'PY'
+          import os, sys, tempfile
+          from pathlib import Path
+          sys.path.insert(0, str(Path("scripts").resolve()))
+          from kaggle_gh_pipeline import setup_kaggle_api_from_secret
+          secret = os.environ.get("KAGGLEBREAST", "")
+          print("Secret configured:", bool(secret), flush=True)
+          print("Secret format:", "KGAT" if secret.startswith("KGAT_") else "JSON or legacy", flush=True)
+          del secret
+          stage = "authentication"
+          try:
+              with tempfile.TemporaryDirectory() as d:
+                  api, owner, _ = setup_kaggle_api_from_secret(Path(d))
+                  stage = "allowance"
+                  limits = api.competition_get_submission_limits("novartis-breastcancer")
+                  print("Remaining submission allowance:", getattr(limits, "num_allowed_now", None), flush=True)
+                  stage = "submission history"
+                  subs = api.competition_submissions("novartis-breastcancer", page_number=1, page_size=20) or []
+                  matches = [it for it in subs if "Day99 Unified | BIO/MOH + native boost" in str(getattr(it, "description", ""))]
+                  print("Recent matching real submissions:", len(matches), flush=True)
+          except Exception as exc:
+              r = getattr(exc, "response", None)
+              status = getattr(r, "status_code", None)
+              print("Diagnostic failure stage:", stage, "exception:", type(exc).__name__, "HTTP status:", status if isinstance(status, int) else None, flush=True)
+              msg = str(exc).lower()
+              print("Missing credentials:", "credential" in msg or "secret" in msg, flush=True)
+              print("Token invalid or expired:", "invalid token" in msg or "expired" in msg or "unauthorized" in msg, flush=True)
+              raise SystemExit(1)
+          PY
