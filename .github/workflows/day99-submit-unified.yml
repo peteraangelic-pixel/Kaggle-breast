@@ -1,16 +1,9 @@
 name: Day99 Unified Kaggle submission
 on:
-  # One explicitly authorized push, bound to its exact predecessor; future pushes skip the job.
+  # One bounded retry after a confirmed pre-submission failure.
   push:
     branches: [codex/day99-survival]
     paths: ['.github/workflows/day99-submit-unified.yml']
-  workflow_dispatch:
-    inputs:
-      mode:
-        description: 'Read-only allowance probe (one-time submission uses the authorized push)'
-        type: choice
-        options: [probe]
-        default: probe
 permissions:
   contents: read
 concurrency:
@@ -21,10 +14,9 @@ jobs:
     if: >-
       github.ref == 'refs/heads/codex/day99-survival' &&
       github.run_attempt == 1 &&
-      ((github.event_name == 'push' &&
-        github.event.before == '6ff1b003b758dd32dc02d6581bb6260a192c83be' &&
-        github.event.head_commit.message == 'Authorize exactly one Day99 Unified Kaggle submission') ||
-       (github.event_name == 'workflow_dispatch' && inputs.mode == 'probe'))
+      github.event_name == 'push' &&
+      github.event.before == 'db9bc13795580fadc90a5a8d09c3036a348e7589' &&
+      github.event.head_commit.message == 'Submit first real Day99 Unified after successful read-only check'
     runs-on: ubuntu-22.04
     timeout-minutes: 330
     steps:
@@ -40,7 +32,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install official Kaggle client without credentials
-        run: python -m pip install kaggle==2.2.5
+        run: python -m pip install kaggle==2.2.5 six
       - name: Verify tested notebook and submission safeguards (offline)
         working-directory: experiments/codex_day99
         run: |
@@ -50,5 +42,5 @@ jobs:
         working-directory: experiments/codex_day99
         env:
           KAGGLEBREAST: ${{ secrets.KAGGLEBREAST }}
-          MODE: ${{ github.event_name == 'push' && 'submit' || 'probe' }}
+          MODE: submit
         run: python submit_unified.py --peer ../../peer-code --mode "$MODE"

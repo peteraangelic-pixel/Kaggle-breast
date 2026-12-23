@@ -132,13 +132,26 @@ def main():
     sys.path.insert(0,str(args.peer.resolve()/"scripts"))
     from kaggle_gh_pipeline import setup_kaggle_api_from_secret
     with tempfile.TemporaryDirectory(prefix="day99-kaggle-") as root:
+        stage = "authentication"
+        print("Kaggle secret available:", bool(os.environ.get("KAGGLEBREAST")), flush=True)
         try:
             api,owner,_=setup_kaggle_api_from_secret(Path(root))
+            stage = "allowance"
             print("Remaining submission allowance:",allowance(api),flush=True)
-            if args.mode=="submit":submit_once(api,owner,args.notebook,root)
+            if args.mode=="submit":
+                stage = "duplicate check"
+                recent = api.competition_submissions(COMP, page_number=1, page_size=20) or []
+                if any(MESSAGE in str(getattr(item, "description", "")) for item in recent):
+                    raise RuntimeError("Matching existing submission; refusing duplicate")
+                print("No matching existing submissions among recent results", flush=True)
+                stage = "submission pipeline"
+                submit_once(api,owner,args.notebook,root)
         except Exception as exc:
             # Never include service responses, credentials or patient-level diagnostics.
-            print("Kaggle action halted; inspect only aggregate status above.",flush=True)
+            response = getattr(exc, "response", None)
+            http_status = getattr(response, "status_code", None)
+            http_status = http_status if isinstance(http_status, int) else None
+            print(f"Kaggle action halted: stage={stage}; exception={type(exc).__name__}; http_status={http_status}", flush=True)
             return 1
     return 0
 
