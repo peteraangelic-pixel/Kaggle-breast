@@ -380,11 +380,226 @@ def run_deep(out_path: Path) -> int:
         shutil.rmtree(tmp_root, ignore_errors=True)
 
 
+
+# ===== Forum / public leaderboard / public license-doc read-only research =====
+SUBJ_HEX16 = re.compile(r"(?<![0-9a-zA-Z])[0-9a-f]{16}(?![0-9a-zA-Z])")
+
+
+def fsanitize(s: str, max_chars: int | None = None) -> str:
+    s = SUBJ_HEX16.sub("<ID16>", str(s))
+    s = HEX_LONG.sub("<HEX>", s)
+    if max_chars is not None:
+        s = s[:max_chars]
+    return s
+
+
+def _fmt_dt(v) -> str:
+    try:
+        return str(v)[:19] if v is not None else ""
+    except Exception:
+        return ""
+
+
+def _dump_thread_messages(msgs, out: list[str], budget: list[int], depth: int = 0):
+    for m in msgs or []:
+        if m is None or budget[0] <= 0:
+            continue
+        body = getattr(m, "raw_markdown", "") or getattr(m, "content", "") or ""
+        au = getattr(m, "author_name", "") or ""
+        dt = _fmt_dt(getattr(m, "post_date", None))
+        votes = getattr(m, "votes", 0)
+        snippet = fsanitize(body, 4200)
+        line = f"\n  [{dt}] {au} (votes={votes}):\n" + "\n".join("    " + l for l in snippet.splitlines()) + "\n"
+        budget[0] -= len(line)
+        out.append(line)
+        reps = getattr(m, "replies", None) or []
+        if reps and budget[0] > 0:
+            _dump_thread_messages(reps, out, budget, depth + 1)
+
+
+def run_forum(out_path: Path) -> int:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(out_path.parent, 0o700)
+    parts: list[str] = []
+
+    def save():
+        text = fsanitize("\n".join(parts), 3_500_000)
+        tmp = out_path.with_suffix(".tmp")
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, out_path)
+
+    tmp_root = Path(tempfile.mkdtemp(prefix="kforum_0700_", dir="/tmp"))
+    os.chmod(tmp_root, 0o700)
+    try:
+        api, _owner, _ = setup_kaggle_api_from_secret(tmp_root)
+        parts.append("READ-ONLY Kaggle public forum + public LB + public license docs (0 submissions, 0 pushes, no patient files)\n")
+        try:
+            lim = api.competition_get_submission_limits(COMP)
+            parts.append(f"LIMITS: num_today={lim.num_today}, num_total={lim.num_total}, num_allowed_now={lim.num_allowed_now}")
+        except Exception as e:
+            parts.append(f"LIMITS ERR: {type(e).__name__}")
+        save()
+
+        # Public leaderboard top scores (team names, scores, dates — public ranking only, not patient data)
+        try:
+            lb = api.competition_leaderboard_view(COMP, page_size=500) or []
+            rows = []
+            hist = {}
+            for i, it in enumerate(lb):
+                if it is None:
+                    continue
+                sc = round(float(it.score), 4)
+                key = round(sc, 2)
+                hist[key] = hist.get(key, 0) + 1
+                tn = fsanitize(str(getattr(it, "team_name", "") or getattr(it, "teamName", "") or ""), 60)
+                dt = _fmt_dt(getattr(it, "submission_date", None))
+                rows.append((i + 1, tn, sc, dt))
+            parts.append(f"\n== PUBLIC LEADERBOARD TOP {len(lb)} HISTOGRAM BY SCORE ==")
+            for k in sorted(hist.keys(), reverse=True):
+                if k >= 0.68:
+                    parts.append(f"  score={k:.2f}: {hist[k]} teams")
+            parts.append("\n== PUBLIC LEADERBOARD ALL ENTRIES >= 0.715 ==")
+            for rk, tn, sc, dt in rows:
+                if sc >= 0.715:
+                    parts.append(f"  rank~{rk}: {sc:.2f} | {tn} | last_sub={dt}")
+            save()
+        except Exception as e:
+            parts.append(f"\nLB ERR: {type(e).__name__}: {fsanitize(str(e), 200)}")
+            save()
+
+        # Discussion topics (public Kaggle forum posts)
+        topics_by_id = {}
+        for sort_by in ("active", "recent", "new"):
+            for page in (1, 2, 3):
+                try:
+                    resp = api.competition_list_topics(COMP, sort_by=sort_by, page=page)
+                    ts = getattr(resp, "topics", resp if isinstance(resp, list) else []) or []
+                    for t in ts:
+                        if t is None:
+                            continue
+                        tid = int(getattr(t, "id", 0) or 0)
+                        if tid and tid not in topics_by_id:
+                            topics_by_id[tid] = t
+                except Exception as e:
+                    parts.append(f"topics({sort_by},p{page}) ERR: {type(e).__name__}")
+        tlist = list(topics_by_id.values())
+        tlist.sort(key=lambda t: str(getattr(t, "last_comment_post_date", None) or getattr(t, "post_date", "")), reverse=True)
+        parts.append(f"\n== TOPIC INDEX ({len(tlist)} unique fetched, first 140 by latest activity) ==")
+        for t in tlist[:140]:
+            tid = int(getattr(t, "id", 0) or 0)
+            title = fsanitize(getattr(t, "title", "") or "", 130)
+            au = getattr(t, "author_name", "") or ""
+            pd = _fmt_dt(getattr(t, "post_date", None))
+            ld = _fmt_dt(getattr(t, "last_comment_post_date", None))
+            cc = getattr(t, "comment_count", 0)
+            vv = getattr(t, "votes", 0)
+            parts.append(f"  {tid} | {title} | by {au} | post={pd} | last_c={ld} | comments={cc} | votes={vv}")
+        save()
+
+        kw = ("0.7", "0.8", "lb", "leaderboard", "trial", "shift", "domain", "prior", "monaleesa", "pseudo",
+              "external", "val", "cv", "ecog", "feature", "therap", "quantile", "survivalpfn", "tabpfn", "hint", "tip")
+        chosen = []
+        seen_t = set()
+        # Always include high-activity latest 22 topics + any matching keywords in top 140
+        for t in tlist[:140]:
+            tid = int(getattr(t, "id", 0) or 0)
+            title = str(getattr(t, "title", "") or "").lower()
+            last_c = str(getattr(t, "last_comment_post_date", "") or "")[:10]
+            cc = int(getattr(t, "comment_count", 0) or 0)
+            is_recent = last_c >= "2026-12-21"
+            if is_recent or (cc >= 4 and any(k in title for k in kw)):
+                if tid not in seen_t:
+                    seen_t.add(tid)
+                    chosen.append(tid)
+        chosen = chosen[:45]
+        parts.append(f"\n== FULL PUBLIC THREADS ({len(chosen)} topics) ==")
+        budget = [2_600_000]
+        for tid in chosen:
+            if budget[0] <= 0:
+                break
+            tmeta = topics_by_id.get(tid)
+            ttitle = fsanitize(getattr(tmeta, "title", "") or "", 150) if tmeta is not None else ""
+            parts.append(f"\n----- TOPIC {tid}: {ttitle} -----")
+            try:
+                resp = api.competition_list_topic_messages(COMP, topic_id=tid, sort_by="old", page_size=-1)
+                msgs = getattr(resp, "messages", resp if isinstance(resp, list) else []) or []
+                _dump_thread_messages(msgs, parts, budget)
+                save()
+            except Exception as e:
+                parts.append(f"  msg ERR {type(e).__name__}: {fsanitize(str(e), 150)}")
+                save()
+
+        # Public license/documentation files from public CC0 offline kit (ONLY .md/.txt/.json doc/license, NEVER any data rows)
+        kit_files = [
+            "README_DATASET.md",
+            "models/TabICL-README.md",
+            "models/TabPFN-v2.5-LICENSE.txt",
+            "survivalpfn/PROVENANCE.md",
+        ]
+        parts.append("\n== PUBLIC OFFLINE-KIT DOC/LICENSE FILES (CC0 dataset sid0sid/novartis-offline-kit) ==")
+        for fn in kit_files:
+            try:
+                ddir = tmp_root / ("ds_" + re.sub(r"[^a-zA-Z0-9]", "_", fn))
+                ddir.mkdir(parents=True, exist_ok=True)
+                api.dataset_download_file("sid0sid/novartis-offline-kit", fn, path=str(ddir), quiet=True, licenses=["CC0-1.0"])
+                found = list(ddir.rglob("*"))
+                fpath = next((q for q in found if q.is_file()), None)
+                if fpath is not None and fpath.suffix.lower() in (".md", ".txt", ".json"):
+                    txt = fpath.read_text(encoding="utf-8", errors="replace")
+                    parts.append(f"\n--- {fn} ({len(txt)} chars) ---\n" + fsanitize(txt, 20000))
+            except Exception as e:
+                parts.append(f"\n--- {fn} DOWNLOAD ERR {type(e).__name__}: {fsanitize(str(e), 200)}")
+            save()
+
+        # Public source code (cell.source ONLY via clean_nb_full; outputs NEVER read) of a few non-fork public notebooks
+        extra_nb = [
+            "s00u7a/novartis-domain-gap-dissection",
+            "hyzentech/registry-to-trial-stress-tested-survival",
+            "kozykappa/breasts-hope-0-71-lb-trial-cox-ensemble",
+        ]
+        for q in ("metabric", "pseudo label", "MONALEESA prior"):
+            try:
+                ks = api.kernels_list(competition=COMP, search=q, page_size=8) or []
+                for k in ks:
+                    ref = str(getattr(k, "ref", "") or "")
+                    parts.append(f"search[{q}] candidate: {ref} | {fsanitize(getattr(k, 'title', ''), 100)}")
+                    if ref and len(extra_nb) < 7 and ref not in extra_nb:
+                        extra_nb.append(ref)
+            except Exception as e:
+                parts.append(f"kernels_list({q}) err {type(e).__name__}")
+            save()
+
+        for idx, ref in enumerate(extra_nb[:7]):
+            pdir = tmp_root / f"px_{idx}"
+            pdir.mkdir(mode=0o700, exist_ok=True)
+            try:
+                api.kernels_pull(kernel=ref, path=str(pdir), metadata=True, quiet=True)
+                mf = list(pdir.glob("kernel-metadata.json"))
+                meta = json.loads(mf[0].read_text()) if mf else {}
+                sf = [q for q in pdir.iterdir() if q.is_file() and q.name != "kernel-metadata.json"]
+                raw = sf[0].read_text(encoding="utf-8", errors="replace") if sf else ""
+                body = clean_nb_full(raw)[:120000]
+                parts.append(f"\n@@@@ PUBLIC NB CODE-ONLY {ref} dataset_sources={meta.get('dataset_sources')} model_sources={meta.get('model_sources')} gpu={meta.get('enable_gpu')} net={meta.get('enable_internet')} @@@@\n{body}")
+                save()
+            except Exception as e:
+                parts.append(f"\npull ERR {ref}: {type(e).__name__}")
+                save()
+
+        print(f"[forum] done, out chars={len(parts) and out_path.stat().st_size}. 0 submissions, 0 kernels pushed.", flush=True)
+        return 0
+    finally:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=Path("/tmp/kg_research_summary.txt"))
     ap.add_argument("--local-self-test", action="store_true")
     ap.add_argument("--deep", action="store_true")
+    ap.add_argument("--forum", action="store_true")
     args = ap.parse_args()
     if args.local_self_test:
         fake = json.dumps({"cells": [
@@ -402,6 +617,8 @@ def main() -> int:
     if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_REF") != ALLOWED_REF:
         print("REFUSING outside branch-gated GitHub Actions CI.")
         return 3
+    if args.forum:
+        return run_forum(args.out)
     return run_deep(args.out) if args.deep else run_research(args.out)
 
 
