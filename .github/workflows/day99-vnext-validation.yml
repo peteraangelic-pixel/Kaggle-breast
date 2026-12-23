@@ -1,0 +1,49 @@
+name: Day99 vNext independent validation
+on:
+  push:
+    branches: [codex/day99-survival]
+    paths: ['.github/workflows/day99-vnext-validation.yml', 'experiments/day99_vnext/**']
+permissions:
+  contents: read
+concurrency:
+  group: day99-vnext-validation
+  cancel-in-progress: false
+jobs:
+  benchmark:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    env:
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      RAYON_NUM_THREADS: '1'
+      NBC_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: c7122b2c52280bed8fce084e3ff6508975f67fcd
+          path: peer-code
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and verify locked Rust Rayon engine
+        working-directory: peer-code/rust/novartis_rs
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo test --release --locked
+          cargo build --release --locked
+          echo "NBC_RUST_LIB=$PWD/target/release/libnovartis_rs.so" >> "$GITHUB_ENV"
+      - name: Install Python dependencies
+        run: python -m pip install numpy pandas scipy scikit-learn threadpoolctl xgboost catboost kaggle==2.2.5 six kagglehub
+      - name: Synthetic native metric and censoring tests
+        env:
+          PYTHONPATH: ${{ github.workspace }}/peer-code/src
+        run: python experiments/day99_vnext/test_vnext.py
+      - name: Compare exact 0.71 notebook against new nested candidates (read only)
+        env:
+          DAY99_KAGGLE_SECRET: ${{ secrets.KAGGLEBREAST }}
+        run: python experiments/day99_vnext/actions_validate.py
