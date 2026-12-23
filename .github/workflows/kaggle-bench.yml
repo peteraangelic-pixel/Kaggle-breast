@@ -1,0 +1,90 @@
+name: kaggle-bench
+
+# ONLY `workflow_dispatch` — NEVER auto-triggered by `push`!
+# Pushes ONE private, offline (internet=False), CPU-only (`gpu=False`), non-submitting script kernel
+# (`benchmarks/bench_v1/bench_v1.py`) with competition data + SurvivalPFN v0.1 offline dataset attached.
+# ZERO competition submissions are ever made by this workflow (checked in code and `num_today` before/after).
+# Only aggregate metrics (C-indices, timings, counts) leave the private kernel, re-validated on the GHA runner.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  checks: write
+
+concurrency:
+  group: kaggle-bench-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  kaggle-bench:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/arena/926955cb-kaggle-breast'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 320
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install kaggle package (ZERO Kaggle secret in this step)
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check --upgrade pip
+          python -m pip install --disable-pip-version-check kaggle==2.2.5
+
+      - name: Static safety gate on bench_v1.py (ZERO Kaggle secret in this step)
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+          p = Path("benchmarks/bench_v1/bench_v1.py")
+          src = p.read_text(encoding="utf-8")
+          tree = ast.parse(src)
+          bad = []
+          for node in ast.walk(tree):
+              if isinstance(node, ast.Call):
+                  f = node.func
+                  name = f.attr if isinstance(f, ast.Attribute) else (f.id if isinstance(f, ast.Name) else "")
+                  if "competition_submit" in name or "submit_final" in name or name in ("to_csv", "to_parquet"):
+                      bad.append(name)
+          assert not bad, f"Forbidden calls found in bench_v1.py: {bad}"
+          assert 'os.environ.get("BENCH_SELFTEST", "0")' in src, "Selftest must default to off!"
+          print("Static safety gate PASSED (0 submit calls, 0 CSV writes, selftest default 0).")
+          PY
+
+      - name: Push and run PRIVATE offline non-submitting benchmark kernel on Kaggle (ONLY step with KAGGLEBREAST)
+        shell: bash
+        env:
+          KAGGLEBREAST: ${{ secrets.KAGGLEBREAST }}
+        run: |
+          set -eo pipefail
+          timeout 305m python scripts/kaggle_bench_run.py
+
+      - name: Publish human-readable aggregate summary via Check Run (GITHUB_TOKEN only, ZERO Kaggle secret)
+        if: always()
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -eo pipefail
+          test -f /tmp/bench_gh/report.txt
+          python3 scripts/ci_post_summary.py --label kbench --file /tmp/bench_gh/report.txt
+
+      - name: Publish audited aggregate JSON (lzma+b64) via Check Runs (GITHUB_TOKEN only, ZERO Kaggle secret)
+        if: always()
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -eo pipefail
+          test -f /tmp/bench_gh/results_validated.json
+          python3 scripts/ci_post_summary.py --label kbenchj --b64-lzma --chunk-size 55000 --file /tmp/bench_gh/results_validated.json
