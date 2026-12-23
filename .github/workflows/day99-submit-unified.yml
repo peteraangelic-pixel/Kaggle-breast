@@ -1,0 +1,48 @@
+name: Day99 Unified Kaggle submission
+on:
+  # Register the workflow on this non-default branch; push events skip the job.
+  push:
+    branches: [codex/day99-survival]
+    paths: ['.github/workflows/day99-submit-unified.yml']
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Probe only or submit exactly one Day99 Unified version'
+        type: choice
+        options: [probe, submit]
+        default: probe
+permissions:
+  contents: read
+concurrency:
+  group: novartis-breastcancer-submit
+  cancel-in-progress: false
+jobs:
+  submit:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/day99-survival'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: c7122b2c52280bed8fce084e3ff6508975f67fcd
+          path: peer-code
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install official Kaggle client without credentials
+        run: python -m pip install kaggle==2.2.5
+      - name: Verify tested notebook and submission safeguards (offline)
+        working-directory: experiments/codex_day99
+        run: |
+          python test_submit_unified.py
+          python submit_unified.py --peer ../../peer-code --verify-only
+      - name: Execute only the requested Kaggle action
+        working-directory: experiments/codex_day99
+        env:
+          KAGGLEBREAST: ${{ secrets.KAGGLEBREAST }}
+          MODE: ${{ inputs.mode }}
+        run: python submit_unified.py --peer ../../peer-code --mode "$MODE"
