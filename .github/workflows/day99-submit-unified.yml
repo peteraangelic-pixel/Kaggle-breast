@@ -1,15 +1,15 @@
 name: Day99 Unified Kaggle submission
 on:
-  # Register the workflow on this non-default branch; push events skip the job.
+  # One explicitly authorized push, bound to its exact predecessor; future pushes skip the job.
   push:
     branches: [codex/day99-survival]
     paths: ['.github/workflows/day99-submit-unified.yml']
   workflow_dispatch:
     inputs:
       mode:
-        description: 'Probe only or submit exactly one Day99 Unified version'
+        description: 'Read-only allowance probe (one-time submission uses the authorized push)'
         type: choice
-        options: [probe, submit]
+        options: [probe]
         default: probe
 permissions:
   contents: read
@@ -18,7 +18,13 @@ concurrency:
   cancel-in-progress: false
 jobs:
   submit:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/day99-survival'
+    if: >-
+      github.ref == 'refs/heads/codex/day99-survival' &&
+      github.run_attempt == 1 &&
+      ((github.event_name == 'push' &&
+        github.event.before == '6ff1b003b758dd32dc02d6581bb6260a192c83be' &&
+        github.event.head_commit.message == 'Authorize exactly one Day99 Unified Kaggle submission') ||
+       (github.event_name == 'workflow_dispatch' && inputs.mode == 'probe'))
     runs-on: ubuntu-22.04
     timeout-minutes: 330
     steps:
@@ -44,5 +50,5 @@ jobs:
         working-directory: experiments/codex_day99
         env:
           KAGGLEBREAST: ${{ secrets.KAGGLEBREAST }}
-          MODE: ${{ inputs.mode }}
+          MODE: ${{ github.event_name == 'push' && 'submit' || 'probe' }}
         run: python submit_unified.py --peer ../../peer-code --mode "$MODE"
