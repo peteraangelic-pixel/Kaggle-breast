@@ -18,13 +18,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install kaggle==2.2.5
+      - run: python -m pip install kaggle==2.2.5 six
       - name: Read-only authentication and Kaggle allowance
         env:
           KAGGLEBREAST: ${{ secrets.KAGGLEBREAST }}
         run: |
           python - <<'PY'
-          import os, sys, tempfile
+          import os, sys, tempfile, re
           from pathlib import Path
           sys.path.insert(0, str(Path("scripts").resolve()))
           from kaggle_gh_pipeline import setup_kaggle_api_from_secret
@@ -47,6 +47,10 @@ jobs:
               r = getattr(exc, "response", None)
               status = getattr(r, "status_code", None)
               print("Diagnostic failure stage:", stage, "exception:", type(exc).__name__, "HTTP status:", status if isinstance(status, int) else None, flush=True)
+              if isinstance(exc, ModuleNotFoundError):
+                  module = exc.name or ""
+                  if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", module):
+                      print("Missing Python module:", module, flush=True)
               msg = str(exc).lower()
               print("Missing credentials:", "credential" in msg or "secret" in msg, flush=True)
               print("Token invalid or expired:", "invalid token" in msg or "expired" in msg or "unauthorized" in msg, flush=True)
