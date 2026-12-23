@@ -47,7 +47,9 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install --disable-pip-version-check --upgrade pip
-          python -m pip install --disable-pip-version-check kaggle==2.2.5
+          # kaggle==2.2.5 uses `six` in kaggle/models/upload_file.py without declaring it in Requires-Dist.
+          python -m pip install --disable-pip-version-check kaggle==2.2.5 six
+          python -c "from kaggle.api.kaggle_api_extended import KaggleApi; print('KaggleApi import OK')"
 
       - name: Static safety gate on bench_v1.py (ZERO Kaggle secret in this step)
         run: |
