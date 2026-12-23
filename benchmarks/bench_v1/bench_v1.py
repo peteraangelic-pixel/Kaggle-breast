@@ -650,6 +650,14 @@ def keep_patients(base, tabs, mask):
 # ==============================================================================
 # Dataset profile (aggregate only)
 # ==============================================================================
+def vc_map(s):
+    out = {}
+    for k, v in s.value_counts(dropna=False).items():
+        key = str(int(k)) if (k is not None and pd.notna(k)) else "NaN"
+        out[key] = int(v)
+    return out
+
+
 def profile_data(base, tabs):
     T = base.PROGRESSDAY.values.astype(float)
     E = base.PROGRESS.values.astype(int)
@@ -720,14 +728,14 @@ def profile_data(base, tabs):
             "bresp_na_given_end_known": round(float(med.PTMEDBRESP[~end_na].isna().mean()), 4),
             "end_max_when_notna": float(med.PTMEDENDDAY.max()) if med.PTMEDENDDAY.notna().any() else None,
             "start_min": float(med.PTMEDSTARTDAY.min()) if med.PTMEDSTARTDAY.notna().any() else None,
-            "ptmedset_row_counts": {str(int(k)): int(v) for k, v in med.PTMEDSET.value_counts(dropna=False).items()},
-            "bresp_row_counts": {str(k): int(v) for k, v in med.PTMEDBRESP.value_counts(dropna=False).items()},
+            "ptmedset_row_counts": vc_map(med.PTMEDSET),
+            "bresp_row_counts": vc_map(med.PTMEDBRESP),
         }
     if len(tabs["PriorRAD"]):
         rad = tabs["PriorRAD"]
         prof["PriorRAD"] = {
             "rows": int(len(rad)),
-            "r_loc_counts": {str(int(k)): int(v) for k, v in rad.RADIOLOC.value_counts(dropna=False).items()},
+            "r_loc_counts": vc_map(rad.RADIOLOC),
             "r_end_na_frac": round(float(rad.RADIOENDDAY.isna().mean()), 4),
             "r_end_max": float(rad.RADIOENDDAY.max()) if rad.RADIOENDDAY.notna().any() else None,
         }
@@ -735,7 +743,7 @@ def profile_data(base, tabs):
         sur = tabs["PriorSUR"]
         prof["PriorSUR"] = {
             "rows": int(len(sur)),
-            "resid_counts": {str(int(k)): int(v) for k, v in sur.SURGERYRESIDIS.value_counts(dropna=False).items()},
+            "resid_counts": vc_map(sur.SURGERYRESIDIS),
         }
     prof["visit_patients_and_median_rows"] = {
         k: {
@@ -1862,7 +1870,16 @@ def make_synthetic(n=1146):
                         ID: pid, "SURGERYDAY": float(rng.integers(-1500, 0)),
                         "SURGERYRESIDIS": float(rng.choice([0, 1, 98, 99])),
                     })
-        tabs[name] = pd.DataFrame(rows)
+        df_p = pd.DataFrame(rows)
+        if name == "PriorMED" and len(df_p):
+            # Real PriorMED has some missing PTMEDSET / PTMEDBRESP codes (plus PTMEDNAM present per rows).
+            idx_na = df_p.index[::13]
+            df_p.loc[idx_na, "PTMEDSET"] = np.nan
+        elif name == "PriorRAD" and len(df_p):
+            df_p.loc[df_p.index[::9], "RADIOLOC"] = np.nan
+        elif name == "PriorSUR" and len(df_p):
+            df_p.loc[df_p.index[::11], "SURGERYRESIDIS"] = np.nan
+        tabs[name] = df_p
     return base, tabs
 
 
