@@ -1,11 +1,20 @@
 name: kaggle-bench
 
-# ONLY `workflow_dispatch` — NEVER auto-triggered by `push`!
+# Branch+path-scoped `push` (strictly `arena/926955cb-kaggle-breast` and ONLY the 3 bench files below)
+# plus `workflow_dispatch`. Push trigger is needed because GitHub's REST `workflow_dispatch` endpoint only
+# accepts workflow files also present on `main` (and we never push to `main`).
 # Pushes ONE private, offline (internet=False), CPU-only (`gpu=False`), non-submitting script kernel
 # (`benchmarks/bench_v1/bench_v1.py`) with competition data + SurvivalPFN v0.1 offline dataset attached.
 # ZERO competition submissions are ever made by this workflow (checked in code and `num_today` before/after).
 # Only aggregate metrics (C-indices, timings, counts) leave the private kernel, re-validated on the GHA runner.
 on:
+  push:
+    branches:
+      - arena/926955cb-kaggle-breast
+    paths:
+      - '.github/workflows/kaggle-bench.yml'
+      - 'scripts/kaggle_bench_run.py'
+      - 'benchmarks/bench_v1/**'
   workflow_dispatch:
 
 permissions:
@@ -18,7 +27,7 @@ concurrency:
 
 jobs:
   kaggle-bench:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/arena/926955cb-kaggle-breast'
+    if: github.ref == 'refs/heads/arena/926955cb-kaggle-breast'
     runs-on: ubuntu-22.04
     timeout-minutes: 320
     env:
